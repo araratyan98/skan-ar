@@ -79,7 +79,12 @@ struct PlanDrawing {
         drawMarks()
         cuts.forEach { drawCut($0) }
         arranged().forEach(drawDimension)
-        for (text, place) in captions { put(label(text, size: 8, colour: ink.withAlphaComponent(0.55)), at: page(place), angle: 0) }
+        for (text, place) in captions {
+            let words = label(text, size: 8, colour: ink.withAlphaComponent(0.6)), size = words.size(), spot = page(place)
+            paper.setFill()
+            UIRectFill(CGRect(x: spot.x - size.width / 2 - 3, y: spot.y - size.height / 2, width: size.width + 6, height: size.height))
+            put(words, at: spot, angle: 0)
+        }
         if showsAngles { drawAngles() }
         if showsArea, let area = plan.area { drawArea(area) }
     }
@@ -313,6 +318,14 @@ struct PlanDrawing {
             return CGRect(x: min(first.x, second.x, first.x + shift.x, second.x + shift.x), y: min(first.y, second.y, first.y + shift.y, second.y + shift.y),
                           width: abs(second.x - first.x) + abs(shift.x), height: abs(second.y - first.y) + abs(shift.y))
         }
+        // Numbers must not sit on the cut lines either.
+        for cut in cuts {
+            let place = page(PlanPoint(x: cut.value, y: cut.value))
+            taken.append(cut.axis == .x
+                ? CGRect(x: place.x - 3, y: -5000, width: 6, height: 10_000)
+                : CGRect(x: -5000, y: place.y - 3, width: 10_000, height: 6))
+        }
+        var words = taken
         var result: [Dimension] = []
         for index in plan.walls.indices.sorted(by: { plan.length(plan.walls[$0]) > plan.length(plan.walls[$1]) }) {
             var best: (dimension: Dimension, cost: CGFloat)?
@@ -320,6 +333,10 @@ struct PlanDrawing {
                 let option = dimension(plan.walls[index], gap: gap)
                 var cost = CGFloat(rank) * 3
                 for rect in taken { cost += Self.shared(option.frame, rect) * 2 }
+                // Its own lines should not run through a number that is already there.
+                if gap > 0 {
+                    for line in lines(of: option) { for word in words { cost += Self.shared(line, word) } }
+                }
                 for (other, block) in blocks.enumerated() where other != index || gap < 0 {
                     if other != index { cost += Self.shared(option.frame, block) * 2 }
                 }
@@ -328,6 +345,7 @@ struct PlanDrawing {
             if let best {
                 result.append(best.dimension)
                 taken.append(best.dimension.frame)
+                words.append(best.dimension.frame)
                 if best.dimension.gap > 0 { taken += lines(of: best.dimension) }
             }
         }
@@ -575,11 +593,14 @@ enum PlanFiles {
             let sill = opening.kind == .window ? String(format: ", հատակից %.2f", opening.sill) : ""
             return ("\(mark)  \(name) \(PlanDrawing.size(opening)) մ\(sill)", PlanDrawing.colour(of: opening.kind, dark: false))
         }
-        let beams = (plan.overheads ?? []).map { beam in
+        var beams: [(String, UIColor)] = []
+        let lines = (plan.overheads ?? []).map { beam in
             (beam.isBeam
                 ? String(format: "Հեծան՝ լայնքը %.0f սմ, իջնում է %.0f սմ, տակը %.2f մ", beam.across * 100, beam.drop * 100, beam.bottom)
                 : String(format: "Ցածր առաստաղ %.2f×%.2f մ, h %.2f", beam.width, beam.depth, beam.bottom), UIColor.darkGray)
         }
+        // Equal pieces of a beam, cut apart by a column, are listed once.
+        for line in lines where !beams.contains(where: { $0.0 == line.0 }) { beams.append(line) }
         return openings + beams
     }
 
