@@ -29,11 +29,26 @@ enum SceneMesh {
                              bytes.loadUnaligned(fromByteOffset: start + 8, as: Float.self))
             }
         }
+        // Built-in shapes (box, sphere) hold a mesh of size one and are stretched only when
+        // drawn. Meshes from files are plain geometry with true positions: left untouched.
+        if type(of: geometry) != SCNGeometry.self { fit(&mesh.points, to: geometry.boundingBox) }
         let channel = geometry.geometrySourceChannels.flatMap { position < $0.count ? $0[position].intValue : nil } ?? 0
         for element in geometry.elements { mesh.triangles += triangles(element, channel: channel) }
         let limit = Int32(mesh.points.count)
         mesh.triangles.removeAll { $0.max() >= limit || $0.min() < 0 }
         return mesh
+    }
+
+    private static func fit(_ points: inout [SIMD3<Float>], to box: (min: SCNVector3, max: SCNVector3)) {
+        guard let first = points.first else { return }
+        let low = points.reduce(first, pointwiseMin), size = points.reduce(first, pointwiseMax) - low
+        let target = SIMD3(Float(box.min.x), Float(box.min.y), Float(box.min.z))
+        let targetSize = SIMD3(Float(box.max.x), Float(box.max.y), Float(box.max.z)) - target
+        for axis in 0..<3 where size[axis] > 0 {
+            for index in points.indices {
+                points[index][axis] = target[axis] + (points[index][axis] - low[axis]) / size[axis] * targetSize[axis]
+            }
+        }
     }
 
     private static func triangles(_ element: SCNGeometryElement, channel: Int) -> [SIMD3<Int32>] {
