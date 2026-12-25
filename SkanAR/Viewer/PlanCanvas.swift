@@ -8,6 +8,8 @@ struct PlanCanvas: UIViewRepresentable {
     var dots: [PlanPoint] = []
     var showsAngles = true
     var showsArea = true
+    var weak: Set<UUID> = []
+    var cuts: [PlanDrawing.CutMark] = []
     let onTap: (UUID) -> Void
 
     func makeUIView(context: Context) -> PlanSheetView { PlanSheetView(frame: .zero) }
@@ -18,6 +20,8 @@ struct PlanCanvas: UIViewRepresentable {
         view.dots = dots
         view.showsAngles = showsAngles
         view.showsArea = showsArea
+        view.weak = weak
+        view.cuts = cuts
         view.onTap = onTap
         view.setNeedsDisplay()
     }
@@ -29,6 +33,8 @@ final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
     var dots: [PlanPoint] = []
     var showsAngles = true
     var showsArea = true
+    var weak: Set<UUID> = []
+    var cuts: [PlanDrawing.CutMark] = []
     var onTap: ((UUID) -> Void)?
     private var position = SheetPosition()
 
@@ -66,6 +72,8 @@ final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
         result.dots = dots
         result.showsAngles = showsAngles
         result.showsArea = showsArea
+        result.weak = weak
+        result.cuts = cuts
         return result
     }
 

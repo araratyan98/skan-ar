@@ -63,6 +63,7 @@ struct SpaceBuilder {
         }
         var labels = label(grid)
         keepVisited(&labels, grid)
+        dropUnproven(&labels, grid)
         markLow(&labels, grid)
 
         let origin = SIMD3(grid[0][1], floor.offset, grid[2][1])
@@ -70,6 +71,7 @@ struct SpaceBuilder {
             name: name, xs: grid[0].map { Double($0 - origin.x) }, ys: grid[1].map { Double($0 - origin.y) },
             zs: grid[2].map { Double($0 - origin.z) }, cells: labels, agreement: 0,
             leanX: [0] + planes[0].map { Double($0.lean) } + [0], leanZ: [0] + planes[2].map { Double($0.lean) } + [0])
+        model.markHung()
         model.removeUnusedPlanes()
         let dots = SpaceDots(points.map { $0.position - origin })
         model.agreement = dots.agreement(with: model)
@@ -421,6 +423,56 @@ struct SpaceBuilder {
             visit(i, j, k - 1); visit(i, j, k + 1)
         }
         for index in cells.indices where cells[index] == .air && !reached.contains(index) { cells[index] = .solid }
+    }
+
+    /// Whatever hangs from the ceiling must have been seen from below or from a side.
+    /// Corners under the ceiling that nobody looked into would otherwise pass for beams.
+    private func dropUnproven(_ cells: inout [SpaceModel.Cell], _ grid: [[Float]]) {
+        let nx = grid[0].count - 1, ny = grid[1].count - 1, nz = grid[2].count - 1
+        func index(_ i: Int, _ j: Int, _ k: Int) -> Int { (i * ny + j) * nz + k }
+        guard let ceiling = (0..<ny).last(where: { j in
+            (0..<nx).contains { i in (0..<nz).contains { cells[index(i, j, $0)] == .air } }
+        }) else { return }
+        var bottoms = [Int?](repeating: nil, count: nx * nz)
+        for i in 0..<nx { for k in 0..<nz {
+            if let last = (0..<ny).last(where: { cells[index(i, $0, k)] == .air }), last < ceiling { bottoms[i * nz + k] = last + 1 }
+        } }
+        var visited = Set<Int>()
+        for start in bottoms.indices where bottoms[start] != nil && !visited.contains(start) {
+            var region = [start], queue = [start]
+            visited.insert(start)
+            while let here = queue.popLast() {
+                let i = here / nz, k = here % nz
+                for (a, b) in [(i - 1, k), (i + 1, k), (i, k - 1), (i, k + 1)] where (0..<nx).contains(a) && (0..<nz).contains(b) {
+                    let next = a * nz + b
+                    if bottoms[next] == bottoms[start], visited.insert(next).inserted {
+                        region.append(next)
+                        queue.append(next)
+                    }
+                }
+            }
+            var exposed: Float = 0, proven: Float = 0
+            func count(_ axis: Int, _ plane: Int, _ side: Int, _ i: Int, _ j: Int, _ k: Int) {
+                let cell = [i, j, k], u = (axis + 1) % 3, v = (axis + 2) % 3
+                guard plane >= 1, plane - 1 < planes[axis].count else { return }
+                let from = SIMD2(grid[u][cell[u]], grid[v][cell[v]]), to = SIMD2(grid[u][cell[u] + 1], grid[v][cell[v] + 1])
+                let area = (to.x - from.x) * (to.y - from.y)
+                exposed += area
+                proven += area * seenShare(planes[axis][plane - 1].seen[side], from, to)
+            }
+            for place in region {
+                let i = place / nz, k = place % nz, bottom = bottoms[place] ?? 0
+                count(1, bottom, 0, i, bottom, k)
+                for j in bottom...ceiling {
+                    if i > 0, cells[index(i - 1, j, k)] == .air { count(0, i, 0, i, j, k) }
+                    if i + 1 < nx, cells[index(i + 1, j, k)] == .air { count(0, i + 1, 1, i, j, k) }
+                    if k > 0, cells[index(i, j, k - 1)] == .air { count(2, k, 0, i, j, k) }
+                    if k + 1 < nz, cells[index(i, j, k + 1)] == .air { count(2, k + 1, 1, i, j, k) }
+                }
+            }
+            guard proven < 0.2 * exposed else { continue }
+            for place in region { for j in (bottoms[place] ?? 0)...ceiling { cells[index(place / nz, j, place % nz)] = .air } }
+        }
     }
 
     /// Solid boxes with air above them, down to the floor, are furniture or low parts.

@@ -49,6 +49,11 @@ struct PlanItem: Codable, Hashable, Identifiable {
     var angle: Double
 }
 
+struct PlanLine: Codable, Hashable {
+    var from: PlanPoint
+    var to: PlanPoint
+}
+
 /// A solid part of a wall, left over after cutting out doors and windows.
 struct WallPiece: Equatable {
     var offset: Double
@@ -71,6 +76,8 @@ struct FloorPlan: Codable, Hashable, Identifiable {
     /// Beams and lower ceilings, and columns. Optional: plans saved earlier have none.
     var overheads: [PlanOverhead]?
     var columns: [PlanOverhead]?
+    /// Thin lines on an upright cut: edges seen behind it.
+    var details: [PlanLine]?
 
     func index(of wall: UUID) -> Int? { walls.firstIndex { $0.id == wall } }
     func ends(_ wall: PlanWall) -> (PlanPoint, PlanPoint) { (corners[wall.start], corners[wall.end]) }

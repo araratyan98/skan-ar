@@ -16,6 +16,8 @@ struct SpaceScreen: View {
     @State private var cutX: Double
     @State private var cutZ: Double
     @State private var showsDots = true
+    @State private var showsCuts = false
+    @State private var evidence = Evidence()
     @State private var selected: UUID?
     @State private var asking: Question?
     @State private var text = ""
@@ -86,7 +88,8 @@ struct SpaceScreen: View {
             }
         } else {
             let plan = drawing
-            PlanCanvas(plan: plan, selected: selected, dots: visibleDots, showsAngles: false, showsArea: tab == .plan) { id in
+            PlanCanvas(plan: plan, selected: selected, dots: visibleDots, showsArea: tab == .plan,
+                       weak: tab == .plan ? weak(in: plan) : [], cuts: tab == .plan && showsCuts ? cuts : []) { id in
                 ask(about: id, in: plan)
             }
         }
@@ -101,6 +104,33 @@ struct SpaceScreen: View {
             low = space.keepsLow
             self.dots = dots
         }
+    }
+
+    private var cuts: [PlanDrawing.CutMark] {
+        [PlanDrawing.CutMark(letter: "Ա", axis: .x, value: cutX), PlanDrawing.CutMark(letter: "Բ", axis: .z, value: cutZ)]
+    }
+
+    /// Counting points is slow, and dragging the slider mostly stays within one layer.
+    private final class Evidence {
+        var plan: FloorPlan?
+        var seen: [UUID: Double] = [:]
+    }
+
+    private func seen(_ plan: FloorPlan) -> [UUID: Double] {
+        if evidence.plan?.corners != plan.corners {
+            evidence.plan = plan
+            evidence.seen = space.seen(plan, dots: dots)
+        }
+        return evidence.seen
+    }
+
+    private func weak(in plan: FloorPlan) -> Set<UUID> { Set(seen(plan).filter { $0.value < 0.35 }.map(\.key)) }
+
+    /// Share of the wall length that points confirm.
+    private var confirmed: Double {
+        let plan = space.plan(at: level), seen = seen(plan)
+        let total = plan.perimeter
+        return total > 0 ? plan.walls.reduce(0) { $0 + plan.length($1) * (seen[$1.id] ?? 0) } / total : 0
     }
 
     private var visibleDots: [PlanPoint] {
@@ -147,8 +177,9 @@ struct SpaceScreen: View {
                 fact("Ծավալ", String(format: "%.1f մ³", space.volume))
             }
             HStack {
-                Text(quality).font(.footnote).foregroundStyle(space.agreement < 0.7 ? Color.red : .secondary)
+                Text(quality).font(.footnote).foregroundStyle(confirmed < 0.6 ? Color.red : .secondary)
                 Spacer()
+                if tab == .plan { Toggle("Ա, Բ", isOn: $showsCuts).toggleStyle(.button).font(.footnote).controlSize(.small) }
                 Toggle("Կետեր", isOn: $showsDots).toggleStyle(.button).font(.footnote).controlSize(.small)
                 Button(action: undo) { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.bordered).controlSize(.small).disabled(history.isEmpty).accessibilityLabel("Հետ տալ")
@@ -157,11 +188,12 @@ struct SpaceScreen: View {
     }
 
     private var quality: String {
-        var text = "Կետերի \(Int(space.agreement * 100))%-ը գծերից 2 սմ-ի մեջ է"
+        if tab == .section { return "Սենյակը կողքից՝ կտրված կապույտ գծով։ Բարակ գծերը հետևում են" }
+        var text = "Պատերի \(Int(confirmed * 100))%-ը հաստատված է չափումով"
         if let lean = (space.leanX + space.leanZ).map(abs).max(), lean >= 1 {
             text += String(format: "։ Ամենաթեք պատը՝ մոտ %.0f°", lean)
         }
-        if space.agreement < 0.7 { text += "։ Ավելի դանդաղ նորից սկանավորիր" }
+        if confirmed < 0.6 { text += "։ Մոխրագույն պատերը մետրով ստուգիր" }
         return text
     }
 
@@ -192,7 +224,7 @@ struct SpaceScreen: View {
             }
             Menu {
                 Button("Համեմատել ուրիշ գծագրի հետ", systemImage: "square.2.layers.3d") { comparing = true }
-                Toggle("Ցույց տալ կահույքը", systemImage: "sofa", isOn: keepsLow)
+                Toggle("Ցույց տալ կահույքն ու կախված իրերը", systemImage: "sofa", isOn: keepsLow)
                 Button("Վերանվանել", systemImage: "pencil") {
                     text = space.name
                     asking = .name
@@ -268,7 +300,8 @@ struct SpaceScreen: View {
 
     // MARK: Files
 
-    private var files: SpaceFiles { SpaceFiles(space: space, level: level, cutX: cutX, cutZ: cutZ) }
+    private var files: SpaceFiles { SpaceFiles(
+        space: space, level: level, cutX: cutX, cutZ: cutZ, weak: weak(in: space.plan(at: level)), confirmed: confirmed) }
 
     private func export(_ kind: SpaceFiles.Kind) {
         working = true
@@ -288,6 +321,7 @@ struct SpaceScreen: View {
         let info = UIPrintInfo(dictionary: nil)
         info.jobName = space.name
         printer.printInfo = info
+        printer.printInfo?.orientation = .landscape
         printer.printingItem = files.pdf
         printer.present(animated: true)
     }

@@ -22,7 +22,9 @@ struct PreviewRoot: View {
             case "section": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots, tab: .section) }
             case "space3d": NavigationStack { SpaceScreen(space: Self.space, dots: SpaceDots([]), tab: .model) }
             case "compare": CompareSheet(plan: Self.byHand, excluding: UUID(), other: Self.space.plan(at: 1.2))
-            case "spacepdf": PDFPicture(data: SpaceFiles(space: Self.space, level: 1.2, cutX: 1, cutZ: 2).pdf)
+            case "spacepdf": PDFPicture(data: SpaceFiles(space: Self.space, level: 1.2, cutX: 1, cutZ: 2, weak: [Self.space.plan(at: 1.2).walls[2].id], confirmed: 0.86).pdf, page: 2)
+            case "cover": PDFPicture(data: SpaceFiles(space: Self.space, level: 1.2, cutX: 1, cutZ: 2, weak: [], confirmed: 0.86).pdf, page: 1)
+            case "side": PDFPicture(data: SpaceFiles(space: Self.space, level: 1.2, cutX: 1, cutZ: 2, weak: [], confirmed: 0.86).pdf, page: 4)
             case "detail": NavigationStack { if let item = store.items.first { DetailScreen(item: item) } }
             default: HomeScreen()
             }
@@ -45,17 +47,23 @@ struct PreviewRoot: View {
         store.update(item)
     }
 
-    /// A beam in the corner of wall and ceiling, one across the middle, and a column.
+    /// Like a real store room: two parts with piers between them and a beam along one wall.
     static let space: SpaceModel = {
-        let xs = [-0.5, 0, 2.41, 2.65, 4.8, 5.2, 5.7], ys = [-0.5, 0, 2.4, 2.5, 2.75, 3.25], zs = [-0.5, 0, 0.3, 3.75, 4.1, 4.6]
+        let xs = [-0.5, 0, 1.48, 3.55, 3.71, 4.22, 4.34, 5.83, 6.3], ys = [-0.5, 0, 2.68, 2.9, 3.4]
+        let zs = [-0.5, 0, 0.23, 0.61, 2.01, 2.29, 3.33, 3.78, 4.3]
         var cells: [SpaceModel.Cell] = []
-        for i in 0..<6 { for j in 0..<5 { for k in 0..<5 {
-            let inside = (1...4).contains(i) && (1...3).contains(j) && (1...3).contains(k)
-            let beam = (k == 1 && j == 3) || (i == 2 && j >= 2), column = i == 4 && k == 3
-            cells.append(inside && !beam && !column ? .air : .solid)
+        for i in 0..<8 { for j in 0..<4 { for k in 0..<8 {
+            let x = (xs[i] + xs[i + 1]) / 2, y = (ys[j] + ys[j + 1]) / 2, z = (zs[k] + zs[k + 1]) / 2
+            var open = x > 0 && x < 5.83 && y > 0 && y < 2.9 && z > 0 && z < 3.78
+            if x > 3.55, x < 4.22, z < 0.61 { open = false }
+            if x > 3.71, x < 4.34, z > 2.01 { open = false }
+            if x > 4.34, z > 2.29 { open = false }
+            if x < 1.48, z > 3.33 { open = false }
+            if y > 2.68, z < 0.23 { open = false }
+            cells.append(open ? .air : .solid)
         } } }
-        return SpaceModel(name: "Հյուրասենյակ", xs: xs, ys: ys, zs: zs, cells: cells, agreement: 0.94,
-                          leanX: [0, 0, 0, 0, 0, 1.2, 0], leanZ: Array(repeating: 0, count: 6))
+        return SpaceModel(name: "Պահեստ", xs: xs, ys: ys, zs: zs, cells: cells, agreement: 0.9,
+                          leanX: Array(repeating: 0, count: 9), leanZ: Array(repeating: 0, count: 9))
     }()
 
     static let dots: SpaceDots = {
@@ -101,12 +109,14 @@ struct PreviewRoot: View {
 
 private struct PDFPicture: View {
     let data: Data
+    var page = 1
     var body: some View {
         Image(uiImage: render()).resizable().scaledToFit().border(.gray).padding(6)
     }
 
     private func render() -> UIImage {
-        guard let provider = CGDataProvider(data: data as CFData), let page = CGPDFDocument(provider)?.page(at: 1)
+        let number = page
+        guard let provider = CGDataProvider(data: data as CFData), let page = CGPDFDocument(provider)?.page(at: number)
         else { return UIImage() }
         let box = page.getBoxRect(.mediaBox)
         return UIGraphicsImageRenderer(size: box.size).image { context in

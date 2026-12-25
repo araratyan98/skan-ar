@@ -73,15 +73,22 @@ struct MeasureScreen: View {
                 Text(live).font(.system(size: 40, weight: .bold)).monospacedDigit().shadow(radius: 4)
             }
             switch tool.step {
+            case .points where tool.mode == .outline && tool.way == .walls:
+                main("Նշել այս պատը", "rectangle.portrait", tool.add).disabled(!tool.canAdd)
+                if tool.canCloseWalls { side("Պատերը վերջացան, փակել", tool.closeWalls) }
+                if tool.count == 0 { wayPicker }
             case .points:
                 main(tool.closing ? "Փակել գիծը" : "Դնել կետ", tool.closing ? "checkmark" : "plus", tool.add)
                     .disabled(!tool.canAdd)
                 if tool.mode == .outline && tool.count >= 2 && !tool.closing {
                     side("Ավարտել առանց փակելու", tool.finishOpen)
                 }
+                if tool.mode == .outline && tool.count == 0 {
+                    wayPicker
+                }
             case .height:
                 main("Սա է բարձրությունը", "arrow.up.and.down", tool.takeHeight).disabled(!tool.canAdd)
-                side("Բաց թողնել (2.70 մ)", tool.skipHeight)
+                side(tool.foundHeight.map { String(format: "Վերցնել գտնվածը՝ %.2f մ", $0) } ?? "Բաց թողնել (2.70 մ)", tool.skipHeight)
             case .openings:
                 if tool.openingKind == nil {
                     HStack {
@@ -94,6 +101,19 @@ struct MeasureScreen: View {
                 }
             }
         }
+    }
+
+    private var wayPicker: some View {
+        VStack(spacing: 6) {
+            Picker("Ինչպես չափել", selection: $tool.way) {
+                Text("Պատ առ պատ").tag(MeasureController.Way.walls)
+                Text("Անկյուններով").tag(MeasureController.Way.corners)
+            }
+            .pickerStyle(.segmented)
+            Text(tool.way == .walls ? "Լիքը սենյակի համար. անկյունը երևալը պարտադիր չէ" : "Դատարկ սենյակի համար. հատակի անկյունները պիտի երևան")
+                .font(.caption)
+        }
+        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func finish() {
@@ -128,6 +148,8 @@ private struct MeasureContainer: UIViewRepresentable {
 @MainActor
 final class MeasureController: NSObject, ObservableObject {
     enum Step { case points, height, openings }
+    /// Pointing at floor corners, or anywhere at one wall after another.
+    enum Way { case corners, walls }
     struct Tag: Identifiable {
         let id: Int
         let text: String
@@ -144,10 +166,21 @@ final class MeasureController: NSObject, ObservableObject {
     @Published private(set) var closing = false
     @Published private(set) var message = ""
 
+    @Published var way = Way.walls {
+        didSet { redraw() }
+    }
+    @Published private(set) var canCloseWalls = false
+    /// Ceiling height as the system itself has recognised it.
+    @Published private(set) var foundHeight: Double?
+    private var walls: [WallMark] = []
+    private var wallTarget: WallMark?
+    private var spots: [SIMD3<Float>] = []
+    private var floor: Float?
+    private var ticks = 0
     @Published private(set) var openingKind: PlanOpening.Kind?
     var openingCount: Int { openings.count }
 
-    var count: Int { points.count }
+    var count: Int { max(points.count, walls.count) }
 
     private struct Corner {
         var wall: Int
@@ -195,6 +228,7 @@ final class MeasureController: NSObject, ObservableObject {
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             configuration.sceneReconstruction = .mesh
         }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics = .sceneDepth }
         if world.scene == nil { arView.scene.addAnchor(world) }
         arView.session.run(configuration)
         updates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in self?.tick() }
@@ -214,6 +248,10 @@ final class MeasureController: NSObject, ObservableObject {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if step == .openings {
             addOpeningCorner()
+            return
+        }
+        if mode == .outline, way == .walls {
+            addWall()
             return
         }
         guard let target else { return }
@@ -244,6 +282,11 @@ final class MeasureController: NSObject, ObservableObject {
         } else if step == .height {
             step = .points
             closed = false
+            if way == .walls { points = [] }
+        } else if way == .walls, mode == .outline {
+            _ = walls.popLast()
+            _ = spots.popLast()
+            updateClosing()
         } else {
             _ = points.popLast()
         }
@@ -255,7 +298,81 @@ final class MeasureController: NSObject, ObservableObject {
         step = .openings
     }
 
-    func skipHeight() { step = .openings }
+    func skipHeight() {
+        if let foundHeight { savedHeight = foundHeight }
+        step = .openings
+    }
+
+    // MARK: Wall by wall
+
+    private func addWall() {
+        guard let wall = wallTarget, let spot = target else { return }
+        walls.append(wall)
+        spots.append(spot)
+        updateClosing()
+        redraw()
+    }
+
+    private func updateClosing() { set(\.canCloseWalls, WallMark.corners(walls) != nil) }
+
+    func closeWalls() {
+        guard let corners = WallMark.corners(walls), let floor else { return }
+        points = corners.map { SIMD3(Float($0.x), floor, Float($0.y)) }
+        closed = true
+        step = .height
+        redraw()
+    }
+
+    private func aimWall(steady: Bool) {
+        wallTarget = nil
+        target = nil
+        if let frame = arView.session.currentFrame, let picture = DepthFrame.read(frame) {
+            let patch = picture.patch(share: 0.22)
+            if let wall = WallMark(points: patch) {
+                wallTarget = wall
+                let height = patch.map(\.y).reduce(0, +) / Float(max(patch.count, 1))
+                target = SIMD3(Float(wall.point.x), height, Float(wall.point.y))
+            }
+        }
+        let isParallel = walls.last.map { last in wallTarget.map { last.corner(with: $0) == nil } ?? false } ?? false
+        liveDot.isEnabled = target != nil
+        if let target { liveDot.position = target }
+        liveLine.isEnabled = false
+        set(\.closing, false)
+        set(\.live, wallTarget == nil ? nil : "Պատ \(walls.count + 1)")
+        set(\.canAdd, steady && wallTarget != nil && floor != nil && !isParallel)
+        set(\.message, wallMessage(steady: steady, isParallel: isParallel))
+    }
+
+    private func wallMessage(steady: Bool, isParallel: Bool) -> String {
+        if !steady { return "Հեռախոսը դանդաղ շարժիր, սենյակը ճանաչում եմ" }
+        if floor == nil { return "Սկզբում մի վայրկյան հատակը ցույց տուր" }
+        if wallTarget == nil { return "Նշանը պահիր պատի բաց, հարթ տեղին՝ ապրանքից վերև" }
+        if isParallel { return "Այս պատը նախորդին զուգահեռ է։ Նախ նշիր դրանց արանքի նեղ պատը" }
+        return walls.isEmpty ? "Սկսիր որևէ պատից ու գնա շրջանով՝ հերթով, ոչ մեկը բաց չթողնես" : "Հիմա՝ հաջորդ պատը, նույն ուղղությամբ"
+    }
+
+    /// The real floor and ceiling, from the large surfaces that the system has recognised.
+    private func readLevels() {
+        guard let anchors = arView.session.currentFrame?.anchors else { return }
+        var lowest: Float?, named: Float?, ceiling: Float?
+        for case let plane as ARPlaneAnchor in anchors where plane.alignment == .horizontal {
+            let height = (plane.transform * SIMD4(plane.center, 1)).y
+            let area = plane.planeExtent.width * plane.planeExtent.height
+            switch plane.classification {
+            case .floor: named = min(named ?? height, height)
+            case .ceiling: if area > 0.5 { ceiling = max(ceiling ?? height, height) }
+            default: if area > 0.4 { lowest = min(lowest ?? height, height) }
+            }
+        }
+        // Without a name, only something far below the phone may pass for the floor.
+        if let named {
+            floor = named
+        } else if let lowest, lowest < arView.cameraTransform.translation.y - 0.9 {
+            floor = lowest
+        }
+        if let floor, let ceiling, ceiling - floor > 1.8 { set(\.foundHeight, Double(ceiling - floor)) }
+    }
 
     func begin(_ kind: PlanOpening.Kind) {
         openingKind = kind
@@ -312,7 +429,12 @@ final class MeasureController: NSObject, ObservableObject {
         if case .normal? = arView.session.currentFrame?.camera.trackingState { steady = true }
         let ray = arView.ray(through: middle)
 
+        ticks += 1
+        if mode == .outline, ticks % 15 == 0 { readLevels() }
         switch step {
+        case .points where mode == .outline && way == .walls:
+            // Reading depth sixty times a second would only warm the phone.
+            if ticks % 6 == 0 { aimWall(steady: steady) }
         case .points: aimPoint(ray: ray, middle: middle, steady: steady)
         case .height: aimHeight(ray: ray, steady: steady)
         case .openings: aimOpening(ray: ray, steady: steady)
@@ -322,11 +444,11 @@ final class MeasureController: NSObject, ObservableObject {
 
     private func aimPoint(ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)?, middle: CGPoint, steady: Bool) {
         var found: SIMD3<Float>?
-        if mode == .outline, let first = points.first, let ray {
-            // All floor corners share the first corner's height. Crossing the view line
-            // with that plane is steadier than a new measurement for every corner.
-            found = Rays.floor(origin: ray.origin, direction: ray.direction, height: first.y)
-        } else {
+        if mode == .outline, let level = points.first?.y ?? floor, let ray {
+            // All corners lie on the recognised floor. Crossing the view line with it is
+            // steadier than measuring every corner, and goods on the floor do not lift it.
+            found = Rays.floor(origin: ray.origin, direction: ray.direction, height: level)
+        } else if mode == .ruler {
             let alignment: ARRaycastQuery.TargetAlignment = mode == .outline ? .horizontal : .any
             let hit = arView.raycast(from: middle, allowing: .estimatedPlane, alignment: alignment).first
             found = hit.map { SIMD3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z) }
@@ -431,6 +553,7 @@ final class MeasureController: NSObject, ObservableObject {
         if mode == .ruler {
             return points.isEmpty ? "Նշանը պահիր չափելու տեղի սկզբին" : "Հիմա՝ հաջորդ կետին"
         }
+        if floor == nil && points.isEmpty { return "Սկզբում մի վայրկյան հատակը ցույց տուր" }
         if points.isEmpty { return "Նշանը պահիր հատակի առաջին անկյունին" }
         if closing { return "Սա առաջին կետն է, փակիր գիծը" }
         return points.count < 3 ? "Գնա հաջորդ անկյունին" : "Շարունակիր, վերջում վերադարձիր առաջին կետին"
@@ -456,6 +579,7 @@ final class MeasureController: NSObject, ObservableObject {
             dot.position = point
             drawn.addChild(dot)
         }
+        if points.isEmpty { drawWalls() }
         for (a, b) in segments {
             let line = Self.lineEntity()
             Self.stretch(line, from: a, to: b)
@@ -474,8 +598,30 @@ final class MeasureController: NSObject, ObservableObject {
         }
     }
 
+    /// Marked walls: a dot where each was measured and lines along the floor between corners.
+    private func drawWalls() {
+        for spot in spots {
+            let dot = Self.dotEntity()
+            dot.position = spot
+            drawn.addChild(dot)
+        }
+        guard let floor, walls.count >= 2 else { return }
+        let corners = zip(walls, walls.dropFirst()).compactMap { $0.corner(with: $1) }
+            .map { SIMD3(Float($0.x), floor, Float($0.y)) }
+        for (a, b) in zip(corners, corners.dropFirst()) {
+            let line = Self.lineEntity()
+            Self.stretch(line, from: a, to: b)
+            drawn.addChild(line)
+        }
+    }
+
     private func updateTags() {
         var list: [Tag] = []
+        if points.isEmpty {
+            for (index, spot) in spots.enumerated() {
+                if let place = screen(spot) { list.append(Tag(id: 2000 + index, text: "Պատ \(index + 1)", position: place)) }
+            }
+        }
         for (index, segment) in segments.enumerated() {
             if let place = screen((segment.0 + segment.1) / 2) {
                 list.append(Tag(id: index, text: Self.text(simd_distance(segment.0, segment.1)), position: place))

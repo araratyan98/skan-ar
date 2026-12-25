@@ -85,10 +85,18 @@ struct SpaceModel: Codable, Equatable, Identifiable {
                 lows[i * nz + k] = block
             }
         } }
-        plan.overheads = GridOutline.rectangles(columns: nx, rows: nz) { i, k in lows[i * nz + k] }.map { area in
-            PlanOverhead(x: xs[area.left], y: zs[area.top], width: xs[area.right] - xs[area.left],
-                         depth: zs[area.bottom] - zs[area.top], bottom: ys[area.value], ceiling: height)
+        // Everything at one height that hangs together is one beam, whatever its outline.
+        var found: [PlanOverhead] = []
+        for block in Set(lows.compactMap { $0 }).sorted() {
+            let regions = GridOutline(columns: nx, rows: nz) { i, k in lows[i * nz + k] == block }
+            for loop in regions.loops where GridOutline.area(loop) > 0 {
+                let shape = loop.map { PlanPoint(x: xs[$0.0], y: zs[$0.1]) }
+                let beam = PlanOverhead(shape: shape, bottom: ys[block], ceiling: height)
+                // Crumbs in corners that were hardly seen are not parts of a building.
+                if beam.area > 0.03, min(beam.width, beam.depth) > 0.045 { found.append(beam) }
+            }
         }
+        plan.overheads = found
         return plan
     }
 
@@ -106,7 +114,110 @@ struct SpaceModel: Codable, Equatable, Identifiable {
         plan.createdAt = createdAt
         plan.isSquared = true
         shape.fill(&plan, across: along, down: ys.reversed().map { -$0 })
+        plan.details = behind(axis, cut)
         return plan
+    }
+
+    /// Edges of everything that is seen behind the cut. An A-A cut looks to the right of the
+    /// plan and a B-B cut looks up it, so that left and right on the drawing are true.
+    private func behind(_ axis: Axis, _ cut: Int) -> [PlanLine] {
+        let (nx, ny, nz) = size
+        let along = axis == .x ? zs : xs, columns = along.count - 1, deep = axis == .x ? nx : nz, way = axis == .x ? 1 : -1
+        func open(_ step: Int, _ column: Int, _ j: Int) -> Bool {
+            axis == .x ? isAir(step, j, column) : isAir(column, j, step)
+        }
+        /// How far one can look here; nil where the cut itself goes through something solid.
+        func depth(_ column: Int, _ j: Int) -> Int? {
+            guard open(cut, column, j) else { return nil }
+            var step = cut
+            while step >= 0, step < deep, open(step, column, j) { step += way }
+            return step
+        }
+        var lines: [PlanLine] = []
+        for column in 0..<columns { for j in 0..<ny {
+            guard let here = depth(column, j) else { continue }
+            if column + 1 < columns, let next = depth(column + 1, j), next != here {
+                let x: Double = along[column + 1]
+                lines.append(PlanLine(from: PlanPoint(x: x, y: -ys[j + 1]), to: PlanPoint(x: x, y: -ys[j])))
+            }
+            if j + 1 < ny, let next = depth(column, j + 1), next != here {
+                let y: Double = -ys[j + 1]
+                lines.append(PlanLine(from: PlanPoint(x: along[column], y: y), to: PlanPoint(x: along[column + 1], y: y)))
+            }
+        } }
+        return lines
+    }
+
+    /// Cupboards, air conditioners and shelves on a wall reach far down from the ceiling;
+    /// beams do not. A high wall over a passage does too, but stands free on both sides.
+    /// Such hung things are treated like furniture. Safe to repeat on a saved model.
+    mutating func markHung() {
+        let (nx, ny, nz) = size
+        let top = height
+        var starts = [Int?](repeating: nil, count: nx * nz)
+        for i in 0..<nx { for k in 0..<nz {
+            guard let last = (0..<ny).last(where: { (j: Int) -> Bool in cells[(i * ny + j) * nz + k] == .air }), last + 1 < ny, ys[last + 1] > 0.6, top - ys[last + 1] > 0.6 else { continue }
+            starts[i * nz + k] = last + 1
+        } }
+        func isWall(_ i: Int, _ k: Int) -> Bool {
+            guard (0..<nx).contains(i), (0..<nz).contains(k) else { return true }
+            return !(0..<ny).contains { (j: Int) -> Bool in cells[(i * ny + j) * nz + k] == .air }
+        }
+        let regions = GridOutline.rectangles(columns: nx, rows: nz) { i, k in starts[i * nz + k] == nil ? nil : 1 }
+        for area in regions {
+            let width = xs[area.right] - xs[area.left], depth = zs[area.bottom] - zs[area.top]
+            // Does one of its long sides stand against a wall?
+            let against: Bool
+            if width >= depth {
+                against = [area.top - 1, area.bottom].contains { row in (area.left..<area.right).allSatisfy { isWall($0, row) } }
+            } else {
+                against = [area.left - 1, area.right].contains { column in (area.top..<area.bottom).allSatisfy { isWall(column, $0) } }
+            }
+            guard against, min(width, depth) <= 0.8 else { continue }
+            for i in area.left..<area.right { for k in area.top..<area.bottom {
+                guard let start = starts[i * nz + k] else { continue }
+                // Its part level with a neighbouring beam stays, so the beam runs through.
+                for j in start..<ny where ys[j + 1] <= top + 0.001 && !isBeamLevel(i, j, k, starts) { cells[(i * ny + j) * nz + k] = .low }
+            } }
+        }
+    }
+
+    /// Is a box at this height part of a beam that goes on beside the hung thing?
+    private func isBeamLevel(_ i: Int, _ j: Int, _ k: Int, _ starts: [Int?]) -> Bool {
+        let (nx, ny, nz) = size
+        guard height - ys[j] <= 0.6 else { return false }
+        let ways: [(Int, Int)] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        return ways.contains { (di: Int, dk: Int) -> Bool in
+            var a = i + di, b = k + dk
+            while (0..<nx).contains(a), (0..<nz).contains(b), starts[a * nz + b] != nil { a += di; b += dk }
+            guard (0..<nx).contains(a), (0..<nz).contains(b) else { return false }
+            guard let last = (0..<ny).last(where: { (j: Int) -> Bool in cells[(a * ny + j) * nz + b] == .air }), last < j else { return false }
+            let hangs: Double = height - ys[last + 1]
+            return hangs <= 0.6 && hangs > 0.02
+        }
+    }
+
+    /// How much of each wall of a plan was really seen: the share of its length with points on it.
+    func seen(_ plan: FloorPlan, dots: SpaceDots) -> [UUID: Double] {
+        let step = 0.1
+        var bins: [[Bool]] = plan.walls.map { Array(repeating: false, count: max(Int((plan.length($0) / step).rounded(.up)), 1)) }
+        let ends = plan.walls.map { plan.ends($0) }
+        let top = height
+        for index in dots.x.indices {
+            let y = Double(dots.y[index]) / 1000
+            guard y > 0.25, y < top - 0.05 else { continue }
+            let point = PlanPoint(x: Double(dots.x[index]) / 1000, y: Double(dots.z[index]) / 1000)
+            for (wall, (a, b)) in ends.enumerated() {
+                let along: PlanPoint = (b - a).unit
+                let way: PlanPoint = point - a
+                guard abs(way.cross(along)) < 0.045 else { continue }
+                let place = way.dot(along)
+                if place >= 0, place < (b - a).length { bins[wall][min(Int(place / step), bins[wall].count - 1)] = true }
+            }
+        }
+        var result: [UUID: Double] = [:]
+        for (wall, list) in zip(plan.walls, bins) { result[wall.id] = Double(list.filter { $0 }.count) / Double(list.count) }
+        return result
     }
 
     /// A telling place for a cut: the middle of the widest stretch without a change, so the
@@ -245,8 +356,13 @@ struct GridOutline {
         loops.sort { abs(Self.area($0)) > abs(Self.area($1)) }
     }
 
-    private static func area(_ loop: [(Int, Int)]) -> Int {
-        loop.indices.reduce(0) { $0 + loop[$1].0 * loop[($1 + 1) % loop.count].1 - loop[$1].1 * loop[($1 + 1) % loop.count].0 }
+    static func area(_ loop: [(Int, Int)]) -> Int {
+        var sum = 0
+        for index in loop.indices {
+            let a = loop[index], b = loop[(index + 1) % loop.count]
+            sum += a.0 * b.1 - a.1 * b.0
+        }
+        return sum
     }
 
     /// Drops corners in the middle of straight runs.
@@ -324,13 +440,41 @@ struct PlanOverhead: Codable, Hashable {
     /// Height of its lower side above the floor.
     var bottom: Double
     var ceiling: Double
+    /// Its true outline when that is not a plain rectangle.
+    var shape: [PlanPoint]?
+
+    init(x: Double, y: Double, width: Double, depth: Double, bottom: Double, ceiling: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.depth = depth
+        self.bottom = bottom
+        self.ceiling = ceiling
+    }
+
+    init(shape: [PlanPoint], bottom: Double, ceiling: Double) {
+        let xs = shape.map(\.x), ys = shape.map(\.y)
+        let left = xs.min() ?? 0, top = ys.min() ?? 0
+        self.init(x: left, y: top, width: (xs.max() ?? 0) - left, depth: (ys.max() ?? 0) - top, bottom: bottom, ceiling: ceiling)
+        if shape.count != 4 { self.shape = shape }
+    }
+
+    var area: Double {
+        let outline = corners
+        var sum = 0.0
+        for index in outline.indices { sum += outline[index].cross(outline[(index + 1) % outline.count]) }
+        return abs(sum) / 2
+    }
+
+    /// Width across its run. A small corner cut out of a beam does not make it thinner.
+    var across: Double { min(width, depth) }
 
     var drop: Double { ceiling - bottom }
     /// Narrow ones are beams; a wide one is a lower part of the ceiling.
-    var isBeam: Bool { min(width, depth) <= 0.8 }
+    var isBeam: Bool { across <= 0.8 }
     var middle: PlanPoint { PlanPoint(x: x + width / 2, y: y + depth / 2) }
     var corners: [PlanPoint] {
-        [PlanPoint(x: x, y: y), PlanPoint(x: x + width, y: y),
+        shape ?? [PlanPoint(x: x, y: y), PlanPoint(x: x + width, y: y),
          PlanPoint(x: x + width, y: y + depth), PlanPoint(x: x, y: y + depth)]
     }
 
@@ -338,6 +482,7 @@ struct PlanOverhead: Codable, Hashable {
         var result = self
         result.x += shift.x
         result.y += shift.y
+        result.shape = shape?.map { $0 + shift }
         return result
     }
 }

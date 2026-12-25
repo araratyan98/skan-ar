@@ -17,6 +17,7 @@ enum PlanDXF {
             for index in moved.items.indices { moved.items[index].center = moved.items[index].center + shift }
             moved.overheads = plan.overheads?.map { $0.moved(by: shift) }
             moved.columns = plan.columns?.map { $0.moved(by: shift) }
+            moved.details = plan.details?.map { PlanLine(from: $0.from + shift, to: $0.to + shift) }
             draw(moved, &out)
             if !title.isEmpty { label(&out, title, at: PlanPoint(x: right, y: bottom + 1), angle: 0, size: 180) }
             right += end - left + 2
@@ -57,11 +58,11 @@ enum PlanDXF {
                    "0", "LTYPE", "2", "CONTINUOUS", "70", "0", "3", "Solid", "72", "65", "73", "0", "40", "0",
                    "0", "LTYPE", "2", "DASHED", "70", "0", "3", "Dashed", "72", "65", "73", "2", "40", "150",
                    "49", "100", "49", "-50", "0", "ENDTAB",
-                   "0", "TABLE", "2", "LAYER", "70", "9"]
+                   "0", "TABLE", "2", "LAYER", "70", "10"]
         for (layer, colour, line) in [
             ("WALLS", 7, "CONTINUOUS"), ("DOORS", 3, "CONTINUOUS"), ("WINDOWS", 5, "CONTINUOUS"),
             ("DIMENSIONS", 1, "CONTINUOUS"), ("FURNITURE", 8, "CONTINUOUS"), ("BEAMS", 6, "DASHED"),
-            ("COLUMNS", 2, "CONTINUOUS"), ("FLOOR", 9, "CONTINUOUS"), ("CEILING", 4, "CONTINUOUS")] {
+            ("COLUMNS", 2, "CONTINUOUS"), ("FLOOR", 9, "CONTINUOUS"), ("CEILING", 4, "CONTINUOUS"), ("BEHIND", 8, "CONTINUOUS")] {
             out += ["0", "LAYER", "2", layer, "70", "0", "62", "\(colour)", "6", line]
         }
         return out + ["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
@@ -88,10 +89,11 @@ enum PlanDXF {
             }
             frame(&out, "FURNITURE", shape)
         }
+        for detail in plan.details ?? [] { line(&out, "BEHIND", detail.from, detail.to) }
         for column in plan.columns ?? [] { frame(&out, "COLUMNS", column.corners) }
         for beam in plan.overheads ?? [] {
             frame(&out, "BEAMS", beam.corners)
-            let size = String(format: "%.0fx%.0f h=%.0f", min(beam.width, beam.depth) * 1000, beam.drop * 1000, beam.bottom * 1000)
+            let size = String(format: "%.0fx%.0f h=%.0f", beam.across * 1000, beam.drop * 1000, beam.bottom * 1000)
             label(&out, size, at: beam.middle, angle: beam.width >= beam.depth ? 0 : .pi / 2, size: 80)
         }
     }

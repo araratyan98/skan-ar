@@ -19,6 +19,23 @@ struct DepthFrame {
     var position: SIMD3<Float>
 }
 
+extension DepthFrame {
+    /// Reliable points around the middle of the picture, `share` of its width and height.
+    func patch(share: Float) -> [SIMD3<Float>] {
+        let halfX = Int(Float(width) * share / 2), halfY = Int(Float(height) * share / 2)
+        var points: [SIMD3<Float>] = []
+        for row in stride(from: height / 2 - halfY, to: height / 2 + halfY, by: 2) {
+            for column in stride(from: width / 2 - halfX, to: width / 2 + halfX, by: 2) {
+                let index = row * width + column, far = depth[index]
+                guard confidence[index] >= 2, far > 0.25, far < 4.8 else { continue }
+                let x = (Float(column) - centreX) / focalX * far, y = -(Float(row) - centreY) / focalY * far
+                points.append(position + axisX * x + axisY * y - axisZ * far)
+            }
+        }
+        return points
+    }
+}
+
 /// Everything the depth sensor has seen: averaged surface points, and space known to be empty.
 struct SpaceCloud {
     struct Sample {

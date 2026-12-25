@@ -53,21 +53,53 @@ struct SpaceFiles {
     let cutX: Double
     let cutZ: Double
 
+    /// Walls with hardly any measured point, and the share of wall length that is confirmed.
+    let weak: Set<UUID>
+    let confirmed: Double
+
     private var folder: String { space.id.uuidString }
-    private var sheets: [(title: String, latin: String, plan: FloorPlan, isSection: Bool)] {
-        [("Հատակագիծ", "Plan", space.plan(at: level), false),
-         ("Կտրվածք Ա-Ա", "Section A-A", space.section(across: .x, at: cutX), true),
-         ("Կտրվածք Բ-Բ", "Section B-B", space.section(across: .z, at: cutZ), true)]
+    private var sheets: [(latin: String, sheet: PlanFiles.Sheet)] {
+        let plan = space.plan(at: level)
+        let first = PlanDrawing.CutMark(letter: "Ա", axis: .x, value: cutX), second = PlanDrawing.CutMark(letter: "Բ", axis: .z, value: cutZ)
+        func section(_ cut: PlanDrawing.CutMark, _ side: String) -> PlanFiles.Sheet {
+            PlanFiles.Sheet(
+                plan: space.section(across: cut.axis, at: cut.value), title: "Կողքից տեսք \(cut.letter)-\(cut.letter)",
+                note: "Պատկերացրու, որ սենյակը կտրել են կապույտ \(cut.letter)-\(cut.letter) գծով, ու դու նայում ես \(side)։ "
+                    + "Հաստ սև գիծը կտրված պատն է, հատակն ու առաստաղը, բարակ գծերը՝ հետևում երևացող հեծաններն ու ելուստները։",
+                isSection: true, key: (plan, cut))
+        }
+        return [
+            ("Plan", PlanFiles.Sheet(
+                plan: plan, title: "Հատակագիծ՝ վերևից",
+                note: String(format: "Սենյակը վերևից, կտրված հատակից %.2f մ բարձրության վրա։ Գծիկավոր շերտերը առաստաղի հեծաններն են։ ", level)
+                    + "Կապույտ Ա և Բ գծերով արված կողքից տեսքերը հաջորդ էջերում են։",
+                weak: weak, cuts: [first, second])),
+            ("Section A-A", section(first, "դեպի հատակագծի աջ կողմը")),
+            ("Section B-B", section(second, "դեպի հատակագծի վերևը"))
+        ]
     }
 
     var pdf: Data {
-        PlanFiles.pdf(sheets.map { PlanFiles.Sheet(plan: $0.plan, title: $0.title, isSection: $0.isSection) })
+        let plan = space.plan(at: level)
+        let beams = (plan.overheads ?? []).filter(\.isBeam)
+        var facts = [
+            ("Հատակի մակերես", String(format: "%.2f մ²", plan.area ?? 0)),
+            ("Բարձրություն", String(format: "%.2f մ", space.height)),
+            ("Ծավալ", String(format: "%.1f մ³", space.volume)),
+            ("Պարագիծ", String(format: "%.2f մ", plan.perimeter))]
+        if !beams.isEmpty {
+            let sizes = Set(beams.map { String(format: "%.0f×%.0f սմ, տակը %.2f մ", $0.across * 100, $0.drop * 100, $0.bottom) })
+            facts.append(("Հեծաններ (լայնք × իջնում է)", sizes.sorted().prefix(3).joined(separator: "\n")))
+        }
+        facts.append(("Պատերից չափումով հաստատված", "\(Int(confirmed * 100))%"))
+        let picture = SceneSnapshot.image(SpaceScene.make(space), yaw: 0.45, pitch: 0.85)
+        return PlanFiles.pdf(sheets.map(\.sheet), cover: PlanFiles.Cover(name: space.name, date: space.createdAt, picture: picture, facts: facts))
     }
 
     func make(_ kind: Kind) throws -> URL {
         switch kind {
         case .pdf: return try write(pdf, ".pdf")
-        case .drawing: return try write(Data(PlanDXF.sheet(sheets.map { ($0.latin, $0.plan) }).utf8), " 2D.dxf")
+        case .drawing: return try write(Data(PlanDXF.sheet(sheets.map { ($0.latin, $0.sheet.plan) }).utf8), " 2D.dxf")
         case .solid: return try write(Data(PlanDXF.solid(space).utf8), " 3D.dxf")
         case .stl:
             var mesh = TriangleMesh()

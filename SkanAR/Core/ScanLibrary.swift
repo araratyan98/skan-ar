@@ -179,7 +179,12 @@ struct ScanLibrary {
     func spaces() -> [SpaceModel] {
         ((try? files.contentsOfDirectory(at: spacesFolder, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "json" }
-            .compactMap { try? JSONDecoder().decode(SpaceModel.self, from: Data(contentsOf: $0)) }
+            .compactMap { url -> SpaceModel? in
+                // Rooms measured with an earlier version learn to tell hung things from beams.
+                var space = try? JSONDecoder().decode(SpaceModel.self, from: Data(contentsOf: url))
+                space?.markHung()
+                return space
+            }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
