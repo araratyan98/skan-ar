@@ -32,22 +32,33 @@ struct PlanComparison {
         self.first = first
         self.second = best.plan
         gap = best.gap
-        rows = first.walls.indices.map { index in
-            let (a, b) = first.ends(first.walls[index])
-            let across = PlanPoint(x: -(b - a).unit.y, y: (b - a).unit.x)
-            // The corner has to lie on this wall's line; the far corner of a column does not count.
-            let near = { (point: PlanPoint) -> Int? in
-                best.plan.corners.indices
-                    .map { ($0, best.plan.corners[$0] - point) }
-                    .filter { $0.1.length < 0.3 && abs($0.1.dot(across)) < 0.12 }
-                    .min { $0.1.length < $1.1.length }?.0
-            }
-            var length: Double?
-            if let from = near(a), let to = near(b), from != to {
-                length = (best.plan.corners[to] - best.plan.corners[from]).length
-            }
-            return Row(wall: index, first: first.length(first.walls[index]), second: length)
+        let fitted = best.plan
+        rows = first.walls.indices.map { Self.row($0, first, fitted) }
+    }
+
+    private static func row(_ index: Int, _ first: FloorPlan, _ second: FloorPlan) -> Row {
+        let wall = first.walls[index]
+        let (a, b) = first.ends(wall)
+        let along: PlanPoint = (b - a).unit
+        let across = PlanPoint(x: -along.y, y: along.x)
+        var length: Double?
+        if let from = corner(near: a, across: across, in: second), let to = corner(near: b, across: across, in: second), from != to {
+            length = (second.corners[to] - second.corners[from]).length
         }
+        return Row(wall: index, first: first.length(wall), second: length)
+    }
+
+    /// The corner has to lie on this wall's line; the far corner of a column does not count.
+    private static func corner(near point: PlanPoint, across: PlanPoint, in plan: FloorPlan) -> Int? {
+        var best: Int?, distance = 0.3
+        for index in plan.corners.indices {
+            let way: PlanPoint = plan.corners[index] - point
+            if way.length < distance, abs(way.dot(across)) < 0.12 {
+                best = index
+                distance = way.length
+            }
+        }
+        return best
     }
 
     /// The largest difference among walls that could be compared.

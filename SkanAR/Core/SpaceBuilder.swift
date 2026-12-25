@@ -92,8 +92,14 @@ struct SpaceBuilder {
             angle -= (angle / 90).rounded(.down) * 90
             bins[min(Int(angle * 2), 179)] += 1
         }
-        let smooth = bins.indices.map { index in (-6...6).reduce(Float(0)) { $0 + bins[(index + $1 + 180) % 180] } }
-        let rough = (Float(smooth.indices.max { smooth[$0] < smooth[$1] } ?? 0) + 0.5) / 2 * .pi / 180
+        var best = 0, most: Float = -1
+        for middle in bins.indices {
+            var sum: Float = 0
+            for near in -6...6 { sum += bins[(middle + near + 180) % 180] }
+            if sum > most { (best, most) = (middle, sum) }
+        }
+        let degrees: Float = (Float(best) + 0.5) / 2
+        let rough: Float = degrees * .pi / 180
         let few = stride(from: 0, to: upright.count, by: max(upright.count / 15_000, 1)).map { upright[$0].position }
 
         func sharpness(_ angle: Float) -> Float {
@@ -105,12 +111,13 @@ struct SpaceBuilder {
             }
             return across.values.reduce(0) { $0 + $1 * $1 }
         }
-        var best = rough
+        var angle = rough
         for step in [Float(0.4), 0.05] {
-            let centre = best
-            best = (-8...8).map { centre + Float($0) * step * .pi / 180 }.max { sharpness($0) < sharpness($1) } ?? centre
+            let options: [Float] = (-8...8).map { angle + Float($0) * step * .pi / 180 }
+            let scores = options.map(sharpness)
+            if let index = scores.indices.max(by: { scores[$0] < scores[$1] }) { angle = options[index] }
         }
-        return best
+        return angle
     }
 
     // MARK: Planes
