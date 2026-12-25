@@ -193,6 +193,20 @@ struct FloorPlan: Codable, Hashable, Identifiable {
         openings.filter { $0.wall == wall }.sorted { $0.offset < $1.offset }
     }
 
+    /// Short marks for the drawing and its table: Դ1, Դ2 for doors, Պ1 for windows, Բ1 for passages.
+    var openingMarks: [(mark: String, opening: PlanOpening)] {
+        var counts: [PlanOpening.Kind: Int] = [:]
+        return walls.flatMap { openings(on: $0.id) }.map { opening in
+            counts[opening.kind, default: 0] += 1
+            let letter = switch opening.kind {
+            case .door: "Դ"
+            case .window: "Պ"
+            case .passage: "Բ"
+            }
+            return ("\(letter)\(counts[opening.kind] ?? 0)", opening)
+        }
+    }
+
     func pieces(of wall: PlanWall) -> [WallPiece] {
         let total = length(wall)
         var result: [WallPiece] = []

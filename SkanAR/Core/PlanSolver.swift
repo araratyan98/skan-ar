@@ -140,6 +140,32 @@ extension FloorPlan {
         throw PlanError.contradiction
     }
 
+    /// Corrects the whole room by one well-measured wall. Scanners mostly err by the same
+    /// percentage everywhere, so one exact length improves all the others too.
+    func scaledToMatch(_ size: Double, wall: UUID) throws -> FloorPlan {
+        guard let index = index(of: wall), size.isFinite, size > 0.01, size < 1000, length(walls[index]) > 0.01
+        else { throw PlanError.badLength }
+        guard !walls.contains(where: { $0.exactLength != nil && $0.id != wall }) else { throw PlanError.contradiction }
+        let factor = size / length(walls[index])
+        var result = self
+        result.corners = corners.map { $0 * factor }
+        result.height *= factor
+        for position in result.openings.indices {
+            result.openings[position].offset *= factor
+            result.openings[position].width *= factor
+            result.openings[position].height *= factor
+            result.openings[position].sill *= factor
+        }
+        for position in result.items.indices {
+            result.items[position].center = items[position].center * factor
+            result.items[position].width *= factor
+            result.items[position].depth *= factor
+            result.items[position].height *= factor
+        }
+        result.walls[index].exactLength = size
+        return result
+    }
+
     /// The farthest any corner moved between two versions, ignoring a turn of the paper.
     func largestLengthChange(from other: FloorPlan) -> Double {
         zip(walls, other.walls).map { abs(length($0) - other.length($1)) }.max() ?? 0

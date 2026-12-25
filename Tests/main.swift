@@ -152,6 +152,46 @@ check(abs(hit.x - 1.125) < 0.001, "floor ray")
 check(Rays.floor(origin: eye, direction: SIMD3(0.6, 0.8, 0), height: 0) == nil, "looking up misses the floor")
 check(abs(Rays.height(origin: eye, direction: SIMD3(0.6, 0.36, 0), above: SIMD3(2, 0, 0))! - 2.7) < 0.001, "ceiling height")
 
+// MARK: Files for CAD
+// A 200 × 100 × 50 mm box (width x, height y, depth z), standing upright.
+var box = TriangleMesh()
+for x in [Float(0), 0.2] { for y in [Float(0), 0.1] { for z in [Float(0), 0.05] { box.points.append(SIMD3(x, y, z)) } } }
+box.triangles = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+                 (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)].map { SIMD3(Int32($0.0), Int32($0.1), Int32($0.2)) }
+let stl = MeshFiles.stl(box, scale: 1.01)
+check(stl.count == 84 + 12 * 50, "STL has the right size")
+try stl.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "skanar-test.stl"))
+try MeshFiles.obj(box, scale: 1.01).write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "skanar-test.obj"))
+try MeshFiles.sections(box, scale: 1, step: 50).write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "skanar-cuts.dxf"))
+var twice = box
+twice.append(box)
+check(twice.points.count == 16 && twice.triangles[12] == box.triangles[0] &+ SIMD3(repeating: 8), "joining meshes")
+
+let one = [ScaleReference(onModel: 0.51, real: 0.52)]
+check(near(Double(ScaleFit.factor(one)!), 0.52 / 0.51, 1e-5) && ScaleFit.error(one) == nil, "one reference sets the scale, error unknown")
+let three = one + [ScaleReference(onModel: 0.99, real: 1.0095), ScaleReference(onModel: 0.2, real: 0.203)]
+check(ScaleFit.error(three)! > 0.0002 && ScaleFit.error(three)! < 0.0015, "several references reveal the error: \(ScaleFit.error(three)! * 1000) mm")
+check(ScaleFit.factor([]) == nil, "no references, no scale")
+
+let photoScan = UUID()
+try addPhotos(photoScan, 30)
+try Data([9]).write(to: lib.draftModelURL(photoScan))
+let car = try lib.finish(photoScan, name: "Բամպեր", size: nil, keepPhotos: true)
+check(lib.hasPhotos(photoScan) && car.cleanBase == false && lib.pending().allSatisfy { $0.id != photoScan }, "car scan keeps its photos")
+try lib.deletePhotos(photoScan)
+check(!lib.hasPhotos(photoScan) && lib.items().contains { $0.id == photoScan }, "photos can go while the model stays")
+
+// MARK: Better plans
+let bigger = try exact.scaledToMatch(4.04, wall: exact.walls[0].id)
+check(near(bigger.length(bigger.walls[1]), 3.03) && near(bigger.height, 2.727), "one exact wall corrects the whole room")
+do { _ = try bigger.scaledToMatch(3, wall: bigger.walls[1].id); check(false, "second exact wall") } catch { check(true, "scaling never breaks an exact wall") }
+check(room.openingMarks.map(\.mark) == ["Դ1", "Պ1"], "doors and windows get their own marks")
+let wallHit = Rays.wall(origin: SIMD3(1, 1.5, 1), direction: SIMD3(0.6, 0.16, 0.784), from: SIMD3(0, 0.1, 3), to: SIMD3(4, 0.1, 3))!
+check(abs(wallHit.along - (1 + 2 * 0.6 / 0.784)) < 0.001 && abs(wallHit.height - (1.4 + 2 * 0.16 / 0.784)) < 0.001, "point on a wall")
+let otherWay = Rays.wall(origin: SIMD3(1, 1.5, 1), direction: SIMD3(0.6, 0.16, 0.784), from: SIMD3(4, 0.1, 3), to: SIMD3(0, 0.1, 3))!
+check(abs(otherWay.along + wallHit.along - 4) < 0.001, "wall direction does not matter")
+check(Rays.wall(origin: SIMD3(1, 1.5, 1), direction: SIMD3(0, 0, -1), from: SIMD3(0, 0, 3), to: SIMD3(4, 0, 3)) == nil, "a wall behind is not hit")
+
 // MARK: Looking around with the fingers
 var orbit = OrbitCamera(radius: 0.1, yaw: 0.5, pitch: 0.3)
 func dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { (a * b).sum() }

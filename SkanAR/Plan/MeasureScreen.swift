@@ -77,12 +77,21 @@ struct MeasureScreen: View {
                 main(tool.closing ? "Փակել գիծը" : "Դնել կետ", tool.closing ? "checkmark" : "plus", tool.add)
                     .disabled(!tool.canAdd)
                 if tool.mode == .outline && tool.count >= 2 && !tool.closing {
-                    side("Ավարտել առանց փակելու") { finish() }
+                    side("Ավարտել առանց փակելու", tool.finishOpen)
                 }
             case .height:
-                main("Սա է բարձրությունը", "arrow.up.and.down", { tool.takeHeight(); finish() })
-                    .disabled(!tool.canAdd)
-                side("Բաց թողնել (2.70 մ)") { finish() }
+                main("Սա է բարձրությունը", "arrow.up.and.down", tool.takeHeight).disabled(!tool.canAdd)
+                side("Բաց թողնել (2.70 մ)", tool.skipHeight)
+            case .openings:
+                if tool.openingKind == nil {
+                    HStack {
+                        main("Դուռ", "door.left.hand.closed") { tool.begin(.door) }
+                        main("Պատուհան", "window.vertical.closed") { tool.begin(.window) }
+                    }
+                    side(tool.openingCount == 0 ? "Չկա, բացել գծագիրը" : "Պատրաստ է, բացել գծագիրը") { finish() }
+                } else {
+                    main("Դնել կետ", "plus", tool.add).disabled(!tool.canAdd)
+                }
             }
         }
     }
@@ -118,7 +127,7 @@ private struct MeasureContainer: UIViewRepresentable {
 
 @MainActor
 final class MeasureController: NSObject, ObservableObject {
-    enum Step { case points, height }
+    enum Step { case points, height, openings }
     struct Tag: Identifiable {
         let id: Int
         let text: String
@@ -135,7 +144,27 @@ final class MeasureController: NSObject, ObservableObject {
     @Published private(set) var closing = false
     @Published private(set) var message = ""
 
+    @Published private(set) var openingKind: PlanOpening.Kind?
+    var openingCount: Int { openings.count }
+
     var count: Int { points.count }
+
+    private struct Corner {
+        var wall: Int
+        var along: Float
+        var height: Float
+    }
+
+    /// Doors and windows by wall number, in metres along and above that wall.
+    private struct Opening {
+        var kind: PlanOpening.Kind
+        var from: Corner
+        var to: Corner
+    }
+
+    private var openings: [Opening] = []
+    private var openingStart: Corner?
+    private var openingTarget: Corner?
 
     private var points: [SIMD3<Float>] = []
     private var closed = false
@@ -182,8 +211,12 @@ final class MeasureController: NSObject, ObservableObject {
     // MARK: Actions
 
     func add() {
-        guard let target else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if step == .openings {
+            addOpeningCorner()
+            return
+        }
+        guard let target else { return }
         if closing {
             closed = true
             step = .height
@@ -193,8 +226,22 @@ final class MeasureController: NSObject, ObservableObject {
         redraw()
     }
 
+    /// An outline that is not closed can still have a height, doors and windows.
+    func finishOpen() {
+        step = .height
+        redraw()
+    }
+
     func undo() {
-        if step == .height {
+        if step == .openings {
+            if openingStart != nil {
+                openingStart = nil
+            } else if openingKind != nil {
+                openingKind = nil
+            } else if openings.popLast() == nil {
+                step = .height
+            }
+        } else if step == .height {
             step = .points
             closed = false
         } else {
@@ -203,13 +250,48 @@ final class MeasureController: NSObject, ObservableObject {
         redraw()
     }
 
-    func takeHeight() { if let height { savedHeight = Double(height) } }
+    func takeHeight() {
+        if let height { savedHeight = Double(height) }
+        step = .openings
+    }
+
+    func skipHeight() { step = .openings }
+
+    func begin(_ kind: PlanOpening.Kind) {
+        openingKind = kind
+        openingStart = nil
+    }
+
+    private func addOpeningCorner() {
+        guard let kind = openingKind, let place = openingTarget else { return }
+        guard let start = openingStart else {
+            openingStart = place
+            return
+        }
+        guard abs(place.along - start.along) > 0.2, abs(place.height - start.height) > 0.2 else { return }
+        openings.append(Opening(kind: kind, from: start, to: place))
+        openingStart = nil
+        openingKind = nil
+        redraw()
+    }
 
     var plan: FloorPlan {
-        PlanBuilder.outline(
+        var result = PlanBuilder.outline(
             name: "Գծագիր " + Date().formatted(date: .numeric, time: .shortened),
             points: points.map { PlanPoint(x: Double($0.x), y: Double($0.z)) },
             closed: closed, height: savedHeight)
+        result.openings = openings.map { opening in
+            let low = Double(max(min(opening.from.height, opening.to.height), 0))
+            let high = Double(max(opening.from.height, opening.to.height))
+            // Doors start at the floor even when the lower point was put a little above it.
+            let sill = opening.kind == .door ? 0 : low
+            return PlanOpening(
+                kind: opening.kind, wall: result.walls[opening.from.wall].id,
+                offset: Double(min(opening.from.along, opening.to.along)),
+                width: Double(abs(opening.to.along - opening.from.along)), height: high - sill, sill: sill)
+        }
+        result.clampOpenings()
+        return result
     }
 
     func takePhoto() {
@@ -230,10 +312,10 @@ final class MeasureController: NSObject, ObservableObject {
         if case .normal? = arView.session.currentFrame?.camera.trackingState { steady = true }
         let ray = arView.ray(through: middle)
 
-        if step == .height {
-            aimHeight(ray: ray, steady: steady)
-        } else {
-            aimPoint(ray: ray, middle: middle, steady: steady)
+        switch step {
+        case .points: aimPoint(ray: ray, middle: middle, steady: steady)
+        case .height: aimHeight(ray: ray, steady: steady)
+        case .openings: aimOpening(ray: ray, steady: steady)
         }
         updateTags()
     }
@@ -300,6 +382,50 @@ final class MeasureController: NSObject, ObservableObject {
         set(\.message, "Կանգնիր անկյան դիմաց ու նշանը բարձրացրու մինչև առաստաղ")
     }
 
+    /// Doors and windows lie in a wall that is already known, so the view line is crossed
+    /// with that wall. Glass, which the sensor cannot see, does not matter then.
+    private func aimOpening(ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)?, steady: Bool) {
+        openingTarget = nil
+        set(\.closing, false)
+        if openingKind != nil, let ray {
+            var nearest = Float.infinity
+            for (index, wall) in segments.enumerated() where openingStart == nil || openingStart?.wall == index {
+                let length = simd_distance(wall.0, wall.1)
+                guard let hit = Rays.wall(origin: ray.origin, direction: ray.direction, from: wall.0, to: wall.1),
+                      hit.distance < nearest, (-0.1...length + 0.1).contains(hit.along),
+                      (-0.3...Float(savedHeight) + 0.3).contains(hit.height) else { continue }
+                nearest = hit.distance
+                openingTarget = Corner(wall: index, along: min(max(hit.along, 0), length),
+                                       height: min(max(hit.height, 0), Float(savedHeight)))
+            }
+        }
+        liveDot.isEnabled = openingTarget != nil
+        if let openingTarget { liveDot.position = position(openingTarget) }
+        if let start = openingStart, let end = openingTarget {
+            Self.stretch(liveLine, from: position(start), to: position(end))
+            liveLine.isEnabled = true
+            set(\.live, String(format: "%.2f × %.2f մ", abs(end.along - start.along), abs(end.height - start.height)))
+        } else {
+            liveLine.isEnabled = false
+            set(\.live, nil)
+        }
+        set(\.canAdd, steady && openingTarget != nil)
+        set(\.message, openingMessage)
+    }
+
+    private var openingMessage: String {
+        switch (openingKind, openingStart) {
+        case (nil, _): "Հիմա նշիր դռներն ու պատուհանները"
+        case (_, nil): "Նշանը պահիր ներքևի մի անկյունին"
+        default: "Հիմա՝ վերևի հակառակ անկյունին"
+        }
+    }
+
+    private func position(_ corner: Corner) -> SIMD3<Float> {
+        let wall = segments[corner.wall], length = max(simd_distance(wall.0, wall.1), 0.001)
+        return wall.0 + (wall.1 - wall.0) * (corner.along / length) + SIMD3(0, corner.height, 0)
+    }
+
     private func pointMessage(steady: Bool) -> String {
         if !steady { return "Հեռախոսը դանդաղ շարժիր, սենյակը ճանաչում եմ" }
         if mode == .ruler {
@@ -335,6 +461,17 @@ final class MeasureController: NSObject, ObservableObject {
             Self.stretch(line, from: a, to: b)
             drawn.addChild(line)
         }
+        for opening in openings {
+            var other = opening.from, third = opening.to
+            other.along = opening.to.along
+            third.along = opening.from.along
+            let frame = [opening.from, other, opening.to, third].map(position)
+            for index in frame.indices {
+                let line = Self.lineEntity(opening.kind == .window ? .systemBlue : .brown)
+                Self.stretch(line, from: frame[index], to: frame[(index + 1) % 4])
+                drawn.addChild(line)
+            }
+        }
     }
 
     private func updateTags() {
@@ -367,8 +504,8 @@ final class MeasureController: NSObject, ObservableObject {
         metres < 1 ? String(format: "%.1f սմ", metres * 100) : String(format: "%.2f մ", metres)
     }
 
-    private static func lineEntity() -> ModelEntity {
-        ModelEntity(mesh: .generateBox(size: SIMD3(1, 0.006, 0.006)), materials: [UnlitMaterial(color: .systemOrange)])
+    private static func lineEntity(_ colour: UIColor = .systemOrange) -> ModelEntity {
+        ModelEntity(mesh: .generateBox(size: SIMD3(1, 0.006, 0.006)), materials: [UnlitMaterial(color: colour)])
     }
 
     private static func dotEntity() -> ModelEntity {

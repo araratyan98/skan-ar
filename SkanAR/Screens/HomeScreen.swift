@@ -29,6 +29,7 @@ struct HomeScreen: View {
     @State private var path: [Place] = []
     @State private var tool: Tool?
     @State private var choosingQuality = false
+    @State private var preparingCar = false
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
 
@@ -49,11 +50,13 @@ struct HomeScreen: View {
         .sheet(isPresented: $choosingQuality) {
             QualitySheet { quality in
                 choosingQuality = false
-                // The sheet has to be gone before the full-screen camera can open.
-                Task {
-                    try? await Task.sleep(for: .milliseconds(450))
-                    tool = .object(quality)
-                }
+                openCamera(quality)
+            }
+        }
+        .sheet(isPresented: $preparingCar) {
+            CarSheet {
+                preparingCar = false
+                openCamera(.car)
             }
         }
         .fullScreenCover(item: $tool, content: screen)
@@ -64,6 +67,14 @@ struct HomeScreen: View {
         }
     }
 
+    /// The sheet has to be gone before the full-screen camera can open.
+    private func openCamera(_ quality: ScanQuality) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            tool = .object(quality)
+        }
+    }
+
     // MARK: Menu
 
     private var menu: some View {
@@ -71,6 +82,10 @@ struct HomeScreen: View {
             MenuCard(title: "Առարկայի 3D սկան", detail: "Կոշիկ, աթոռ, արձանիկ՝ իրական չափով",
                      icon: "cube.transparent", colours: [Color(red: 0.86, green: 0.33, blue: 0.06), Color(red: 0.62, green: 0.14, blue: 0.1)],
                      isLarge: true) { choosingQuality = true }
+                .disabled(!CaptureFlow.isSupported)
+            MenuCard(title: "Մեքենայի թյունինգ", detail: "Բամպեր, շեմ, կապոտ՝ մմ-ով, STL և CAD ֆայլերով",
+                     icon: "car.side", colours: [Color(red: 0.24, green: 0.27, blue: 0.32), Color(red: 0.1, green: 0.11, blue: 0.14)],
+                     isLarge: true) { preparingCar = true }
                 .disabled(!CaptureFlow.isSupported)
             MenuCard(title: "Սենյակի հատակագիծ", detail: "Պատերը, դռներն ու պատուհանները չափվում են ինքնուրույն",
                      icon: "square.split.bottomrightquarter", colours: [Color(red: 0.1, green: 0.36, blue: 0.62), Color(red: 0.06, green: 0.2, blue: 0.42)],
@@ -91,7 +106,7 @@ struct HomeScreen: View {
         case .object(let quality):
             CaptureScreen(library: store.library, quality: quality) { path = [.scan($0.id)] }
         case .resume(let scan):
-            CaptureScreen(library: store.library, quality: .best, resume: scan) { path = [.scan($0.id)] }
+            CaptureScreen(library: store.library, quality: store.library.isArea(scan.id) ? .car : .best, resume: scan) { path = [.scan($0.id)] }
         case .room:
             RoomScanScreen(onDone: open)
         case .outline:
@@ -193,12 +208,12 @@ private struct MenuCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 Image(systemName: icon).font(.system(size: isLarge ? 34 : 26, weight: .medium))
-                Spacer(minLength: isLarge ? 18 : 14)
+                Spacer(minLength: isLarge ? 10 : 12)
                 Text(title).font(isLarge ? .title2.bold() : .headline)
                 Text(isEnabled ? detail : "Պետք է LiDAR-ով iPhone Pro").font(isLarge ? .subheadline : .caption).opacity(0.85)
             }
             .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: isLarge ? 118 : 104, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: isLarge ? 100 : 96, alignment: .leading)
             .padding(18)
             .foregroundStyle(.white)
             .background(LinearGradient(colors: colours, startPoint: .topLeading, endPoint: .bottomTrailing),
@@ -215,7 +230,7 @@ struct QualitySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Ինչպե՞ս սկանավորենք").font(.title2.bold())
-            option("Արագ", "1 շրջան, ու միանգամից 3D", "hare", .fast)
+            option("Արագ", "1 շրջան՝ ուղիղ, ցածրից, վերևից, ու միանգամից 3D", "hare", .fast)
             option("Որակյալ", "3 շրջան՝ մեջտեղից, ցածրից, վերևից", "sparkles", .best)
             VStack(alignment: .leading, spacing: 6) {
                 Text("Որ լավ ստացվի").font(.headline)
@@ -245,6 +260,42 @@ struct QualitySheet: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A car's shiny paint is the hardest thing to scan, so preparation decides the result.
+struct CarSheet: View {
+    let onStart: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Մեքենայի սկան").font(.title2.bold())
+                step("1", "Փայլը վերացրու", "Փայլուն ներկը, քրոմն ու ապակին տեսախցիկը չի հասկանում։ Սփռիր լվացվող փայլատ սփրեյ կամ փակցրու ներկարարական ժապավենի կտորներ՝ 5-10 սմ իրարից, անկանոն։")
+                step("2", "Նշիր չափման կետեր", "Ժապավենի վրա 3 զույգ խաչ արա և արանքները քանոնով չափիր, օրինակ՝ 500 մմ։ Դրանցով մոդելը կճշտվի, ու կերևա իրական սխալը։")
+                step("3", "Ընտրիր լույսը", "Ամպամած օր կամ ամբողջական ստվեր։ Ուղիղ արև և լամպի արտացոլանք չլինի։")
+                step("4", "Սկանավորիր մաս-մաս", "Մեկ սկանը՝ մինչև 1.8 մ։ Վերցրու նաև դետալի շուրջը 10-20 սմ, որ նոր մասը նստելու տեղ ունենա։")
+                step("5", "Գնա դանդաղ, շարքերով", "30-50 սմ հեռվից, երեք բարձրությունից։ Կետերը ցույց են տալիս արդեն սկանավորված տեղերը։")
+                Button(action: onStart) {
+                    Label("Պատրաստ է, սկսել", systemImage: "camera.aperture").font(.headline).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                Text("Տպելուց առաջ միշտ նախ բարակ, փոքր կտոր տպիր ու դիր մեքենայի վրա։")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(24)
+        }
+    }
+
+    private func step(_ number: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(number).font(.headline).foregroundStyle(.white).frame(width: 30, height: 30)
+                .background(Color.accentColor, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

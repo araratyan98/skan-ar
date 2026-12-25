@@ -55,6 +55,7 @@ struct PlanDrawing {
         plan.items.forEach(drawItem)
         drawWalls()
         plan.openings.forEach(drawOpening)
+        drawMarks()
         plan.walls.forEach(drawDimension)
         drawAngles()
         if let area = plan.area { drawArea(area) }
@@ -101,7 +102,7 @@ struct PlanDrawing {
         let gap = polygon([from, to, to + thick, from + thick])
         paper.setFill()
         gap.fill()
-        ink.setStroke()
+        Self.colour(of: opening.kind, dark: dark).setStroke()
         switch opening.kind {
         case .window:
             gap.lineWidth = 0.8
@@ -122,9 +123,36 @@ struct PlanDrawing {
         case .passage:
             break
         }
+        ink.setStroke()
         line(from, from + thick, width: 0.8)
         line(to, to + thick, width: 0.8)
     }
+
+    static func colour(of kind: PlanOpening.Kind, dark: Bool) -> UIColor {
+        switch kind {
+        case .window: dark ? UIColor(red: 0.45, green: 0.72, blue: 1, alpha: 1) : UIColor(red: 0.05, green: 0.36, blue: 0.72, alpha: 1)
+        case .door: dark ? UIColor(red: 0.95, green: 0.66, blue: 0.4, alpha: 1) : UIColor(red: 0.58, green: 0.29, blue: 0.08, alpha: 1)
+        case .passage: dark ? .lightGray : .darkGray
+        }
+    }
+
+    /// Mark and size beside every door and window.
+    private func drawMarks() {
+        for (mark, opening) in plan.openingMarks {
+            guard let wall = plan.walls.first(where: { $0.id == opening.wall }) else { continue }
+            let (a, b) = plan.ends(wall)
+            let along = (b - a).unit, out = plan.outward(wall)
+            // Inside the room; for a door, just past its swing.
+            let depth = opening.kind == .door ? opening.width + Double(8 * textScale / scale) : Double(11 * textScale / scale)
+            let place = a + along * (opening.offset + opening.width / 2) - out * depth
+            var angle = atan2(along.y, along.x)
+            if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle < -.pi / 2 + 0.01 { angle += .pi }
+            put(label("\(mark) \(Self.size(opening))", size: 8, colour: Self.colour(of: opening.kind, dark: dark), bold: true),
+                at: page(place), angle: CGFloat(angle))
+        }
+    }
+
+    static func size(_ opening: PlanOpening) -> String { String(format: "%.2f×%.2f", opening.width, opening.height) }
 
     private func drawItem(_ item: PlanItem) {
         let shape = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map {
@@ -239,7 +267,9 @@ enum PlanFiles {
         let bounds = PlanDrawing.bounds(of: plan)
         let wide = bounds.width > bounds.height
         let page = CGRect(x: 0, y: 0, width: wide ? long : short, height: wide ? short : long)
-        let area = CGRect(x: 70, y: 70, width: page.width - 140, height: page.height - 200)
+        let legend = legendLines(plan)
+        let legendHeight = CGFloat((legend.count + 2) / 3) * 14
+        let area = CGRect(x: 70, y: 70, width: page.width - 140, height: page.height - 200 - legendHeight)
         let ratio = [10, 20, 25, 50, 75, 100, 150, 200, 250, 500, 1000].first {
             let scale = pointsPerMetre / CGFloat($0)
             return bounds.width * scale <= area.width && bounds.height * scale <= area.height
@@ -247,7 +277,27 @@ enum PlanFiles {
         return UIGraphicsPDFRenderer(bounds: page).pdfData { context in
             context.beginPage()
             PlanDrawing(plan: plan, area: area, scale: pointsPerMetre / CGFloat(ratio)).draw()
+            for (index, line) in legend.enumerated() {
+                let place = CGPoint(x: 40 + CGFloat(index % 3) * (page.width - 80) / 3,
+                                    y: page.height - 104 - legendHeight + CGFloat(index / 3) * 14)
+                (line.0 as NSString).draw(at: place, withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 8.5, weight: .medium),
+                    .foregroundColor: PlanDrawing.colour(of: line.1, dark: false)])
+            }
             titleBlock(plan, ratio: ratio, page: page)
+        }
+    }
+
+    /// Table of doors and windows, as builders expect it on the sheet.
+    private static func legendLines(_ plan: FloorPlan) -> [(String, PlanOpening.Kind)] {
+        plan.openingMarks.map { mark, opening in
+            let name = switch opening.kind {
+            case .door: "Դուռ"
+            case .window: "Պատուհան"
+            case .passage: "Բացվածք"
+            }
+            let sill = opening.kind == .window ? String(format: ", հատակից %.2f", opening.sill) : ""
+            return ("\(mark)  \(name) \(PlanDrawing.size(opening)) մ\(sill)", opening.kind)
         }
     }
 

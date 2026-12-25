@@ -30,6 +30,8 @@ struct ScanItem: Codable, Identifiable, Equatable {
     var correction: Float = 1
     /// Hide the ragged edge at the bottom. Optional, because older scans were saved without it.
     var cleanBase: Bool?
+    /// Hand-measured distances that set the scale. Optional for the same reason.
+    var references: [ScaleReference]?
 
     var realSize: ModelSize? { measuredSize?.scaled(by: correction) }
 }
@@ -68,10 +70,15 @@ struct ScanLibrary {
     }
     func draftModelURL(_ id: UUID) -> URL { workFolder(id).appendingPathComponent("model.usdz") }
 
-    func prepareWork(_ id: UUID) throws {
+    /// `area`: a large thing that cannot be walked around, such as a car part.
+    func prepareWork(_ id: UUID, area: Bool = false) throws {
         try files.createDirectory(at: imagesFolder(id), withIntermediateDirectories: true)
         try files.createDirectory(at: checkpointFolder(id), withIntermediateDirectories: true)
+        if area { try Data().write(to: areaMark(id)) }
     }
+
+    private func areaMark(_ id: UUID) -> URL { workFolder(id).appendingPathComponent("area") }
+    func isArea(_ id: UUID) -> Bool { files.fileExists(atPath: areaMark(id).path) }
 
     func discardWork(_ id: UUID) {
         try? files.removeItem(at: workFolder(id))
@@ -83,14 +90,26 @@ struct ScanLibrary {
         try data.write(to: folder(item.id).appendingPathComponent("meta.json"), options: .atomic)
     }
 
-    /// Moves a finished model into the library, then drops the photos.
-    func finish(_ id: UUID, name: String, size: ModelSize?, date: Date = Date()) throws -> ScanItem {
-        let item = ScanItem(id: id, name: name, createdAt: date, measuredSize: size)
+    /// Photos kept for building a finer model on a computer.
+    func photosFolder(_ id: UUID) -> URL { folder(id).appendingPathComponent("Photos", isDirectory: true) }
+    func hasPhotos(_ id: UUID) -> Bool { files.fileExists(atPath: photosFolder(id).path) }
+    func deletePhotos(_ id: UUID) throws { try files.removeItem(at: photosFolder(id)) }
+
+    /// Moves a finished model into the library, then drops the photos or keeps them beside it.
+    func finish(
+        _ id: UUID, name: String, size: ModelSize?, keepPhotos: Bool = false, date: Date = Date()
+    ) throws -> ScanItem {
+        var item = ScanItem(id: id, name: name, createdAt: date, measuredSize: size)
+        // A car part has no table under it, so nothing there is a scanning leftover.
+        if keepPhotos { item.cleanBase = false }
         try files.createDirectory(at: folder(id), withIntermediateDirectories: true)
         if files.fileExists(atPath: modelURL(id).path) {
             try files.removeItem(at: modelURL(id))
         }
         try files.moveItem(at: draftModelURL(id), to: modelURL(id))
+        if keepPhotos, !hasPhotos(id) {
+            try files.moveItem(at: imagesFolder(id), to: photosFolder(id))
+        }
         try save(item)
         discardWork(id)
         return item

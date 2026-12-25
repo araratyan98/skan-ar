@@ -79,6 +79,28 @@ enum Rays {
         return distance > 0 && distance < 30 ? origin + direction * distance : nil
     }
 
+    struct WallHit: Equatable {
+        /// Distance from the wall's first corner, and height above the floor.
+        var along: Float
+        var height: Float
+        var distance: Float
+    }
+
+    /// Where a ray meets the upright wall above two floor corners.
+    static func wall(
+        origin: SIMD3<Float>, direction: SIMD3<Float>, from a: SIMD3<Float>, to b: SIMD3<Float>
+    ) -> WallHit? {
+        let x = b.x - a.x, z = b.z - a.z, length = (x * x + z * z).squareRoot()
+        guard length > 0.01 else { return nil }
+        let across = direction.x * z - direction.z * x
+        guard abs(across) > 0.02 * length else { return nil }
+        let distance = ((a.x - origin.x) * z - (a.z - origin.z) * x) / across
+        guard distance > 0, distance < 30 else { return nil }
+        let point = origin + direction * distance
+        let along = ((point.x - a.x) * x + (point.z - a.z) * z) / length
+        return WallHit(along: along, height: point.y - a.y, distance: distance)
+    }
+
     /// Height at which a ray passes closest to the vertical line through a floor corner.
     static func height(origin: SIMD3<Float>, direction: SIMD3<Float>, above corner: SIMD3<Float>) -> Float? {
         let flat = direction.x * direction.x + direction.z * direction.z

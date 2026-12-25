@@ -1,4 +1,5 @@
 #if targetEnvironment(simulator)
+import SceneKit
 import SwiftUI
 
 /// Screens with sample data for screenshots in the cloud build: `SkanAR -screen plan`.
@@ -15,11 +16,27 @@ struct PreviewRoot: View {
             case "model": NavigationStack { PlanScreen(plan: Self.square, show3D: true) }
             case "pdf": PDFPicture(data: PlanFiles.pdf(Self.square))
             case "quality": QualitySheet { _ in }
+            case "car": CarSheet {}
+            case "detail": NavigationStack { if let item = store.items.first { DetailScreen(item: item) } }
             default: HomeScreen()
             }
         }
         .environmentObject(store)
-        .onAppear { if store.plans.isEmpty { store.save(Self.square) } }
+        .onAppear {
+            if store.plans.isEmpty { store.save(Self.square) }
+            if store.items.isEmpty { try? addSample() }
+        }
+    }
+
+    private func addSample() throws {
+        let id = UUID(), scene = SCNScene()
+        let body = SCNNode(geometry: SCNBox(width: 1.6, height: 0.45, length: 0.3, chamferRadius: 0.08))
+        scene.rootNode.addChildNode(body)
+        try store.library.prepareWork(id)
+        guard scene.write(to: store.library.draftModelURL(id), options: nil, delegate: nil, progressHandler: nil) else { return }
+        var item = try store.library.finish(id, name: "Բամպեր", size: ModelSize(width: 1.6, height: 0.45, depth: 0.3), keepPhotos: true)
+        item.references = [ScaleReference(onModel: 0.5, real: 0.503), ScaleReference(onModel: 1.2, real: 1.2061)]
+        store.update(item)
     }
 
     static var square: FloorPlan { (try? crooked.squared()) ?? crooked }

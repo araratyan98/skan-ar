@@ -27,7 +27,7 @@ struct CaptureScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let session = flow.session {
-                ObjectCaptureView(session: session).ignoresSafeArea()
+                ObjectCaptureView(session: session).hideObjectReticle(flow.quality == .car).ignoresSafeArea()
             }
             VStack(spacing: 12) {
                 topBar
@@ -78,8 +78,13 @@ struct CaptureScreen: View {
             .padding(20)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
         case .aiming:
-            message("Առարկան պահիր կենտրոնում")
-            mainButton("Ընտրել առարկան", icon: "viewfinder", action: flow.selectObject)
+            if flow.quality == .car {
+                message("Կանգնիր դետալից 30-50 սմ հեռու")
+                mainButton("Սկսել սկանը", icon: "camera.aperture", action: flow.startShooting)
+            } else {
+                message("Առարկան պահիր կենտրոնում")
+                mainButton("Ընտրել առարկան", icon: "viewfinder", action: flow.selectObject)
+            }
         case .adjustingBox:
             message("Կետերից ու եզրերից քաշիր տուփը, որ միայն առարկան մնա մեջը")
             HStack {
@@ -117,8 +122,36 @@ struct CaptureScreen: View {
 
     /// The low pass is what gives a clean bottom edge.
     private var passAdvice: String {
+        switch flow.quality {
+        case .car: carAdvice
+        case .fast: fastAdvice
+        case .best: bestAdvice
+        }
+    }
+
+    /// Slow rows at different heights, so that every spot is seen from several sides.
+    private var carAdvice: String {
+        switch flow.photoCount {
+        case ..<15: "Դանդաղ գնա ձախից աջ, դետալին զուգահեռ"
+        case ..<35: "Իջիր ցածր ու հետ արի, տակը թեքությամբ նկարիր"
+        case ..<60: "Բարձրացիր ու անցիր վերևի շարքով"
+        default: "Լավ է։ Եզրերն ու բարդ տեղերը մոտիկից ավելացրու, հետո ավարտիր"
+        }
+    }
+
+    /// One lap in a wave: straight, low, high.
+    private var fastAdvice: String {
+        if flow.isLapDone { return "Մի քիչ էլ. \(flow.photoCount)/\(CaptureFlow.fastPhotos) նկար" }
+        return switch flow.photoCount {
+        case ..<14: "Պտտվիր շուրջը, կանգնել պետք չէ"
+        case ..<28: "Շարունակիր՝ հեռախոսը ցածր պահելով"
+        default: "Շարունակիր՝ հեռախոսը վերևից պահելով"
+        }
+    }
+
+    private var bestAdvice: String {
         switch flow.pass {
-        case 1: "Պտտվիր շուրջը։ Որ արագ լինի, ինքդ էլ սեղմիր կոճակը"
+        case 1: "Պտտվիր շուրջը, կանգնել պետք չէ"
         case 2: "Հեռախոսը իջեցրու ցածր, որ տակի եզրը երևա"
         default: "Հիմա բարձրացրու ու նկարիր վերևից"
         }

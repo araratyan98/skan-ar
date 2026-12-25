@@ -9,6 +9,10 @@ enum PlanScene {
         let bounds = PlanDrawing.bounds(of: plan)
         let middle = PlanPoint(x: bounds.midX, y: bounds.midY)
         let wallPaint = paint(UIColor(white: 0.93, alpha: 1))
+        let wood = paint(UIColor(red: 0.5, green: 0.27, blue: 0.12, alpha: 1))
+        let glass = paint(UIColor(red: 0.45, green: 0.72, blue: 0.95, alpha: 1))
+        glass.transparency = 0.45
+        glass.roughness.contents = 0.1
 
         let angles = plan.angles
         for wall in plan.walls {
@@ -25,6 +29,16 @@ enum PlanScene {
                 add(box: (width, piece.height, thick), at: centre, bottom: piece.bottom,
                     angle: atan2(along.y, along.x), paint: wallPaint, to: scene)
             }
+        }
+        for (_, opening) in plan.openingMarks where opening.kind != .passage {
+            guard let wall = plan.walls.first(where: { $0.id == opening.wall }) else { continue }
+            let (a, b) = plan.ends(wall)
+            let along = (b - a).unit
+            let centre = a + along * (opening.offset + opening.width / 2)
+                + plan.outward(wall) * (PlanDrawing.wallThickness / 2) - middle
+            let isDoor = opening.kind == .door
+            add(box: (opening.width, min(opening.height, plan.height - opening.sill), isDoor ? 0.04 : 0.02), at: centre,
+                bottom: opening.sill, angle: atan2(along.y, along.x), paint: isDoor ? wood : glass, to: scene)
         }
         for item in plan.items {
             add(box: (item.width, item.height, item.depth), at: item.center - middle, bottom: 0,

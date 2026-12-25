@@ -17,10 +17,6 @@ struct PlanScreen: View {
     @State private var deleting = false
 
     private enum Question { case name, height }
-    private struct SharedFile: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
 
     init(plan: FloorPlan, show3D: Bool = false) {
         _plan = State(initialValue: plan)
@@ -224,14 +220,6 @@ extension Double {
     }
 }
 
-private struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
 /// Exact length, doors and windows of one wall.
 private struct WallSheet: View {
     let wall: PlanWall
@@ -240,6 +228,7 @@ private struct WallSheet: View {
     @State private var plan: FloorPlan
     @State private var length: String
     @State private var problem: String?
+    @State private var wholeRoom = false
 
     init(plan: FloorPlan, wall: PlanWall, onChange: @escaping (FloorPlan, String?) -> Void) {
         self.wall = wall
@@ -253,6 +242,9 @@ private struct WallSheet: View {
             Form {
                 Section {
                     row("Երկարություն (մ)", text: $length)
+                    if canScaleRoom {
+                        Toggle("Սենյակի մյուս չափերն էլ ուղղել նույն տոկոսով", isOn: $wholeRoom)
+                    }
                 } header: {
                     Text("Պատ")
                 } footer: {
@@ -274,6 +266,11 @@ private struct WallSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Only while no other wall has a hand-measured length that scaling would spoil.
+    private var canScaleRoom: Bool {
+        !plan.walls.contains { $0.exactLength != nil && $0.id != wall.id }
     }
 
     private func section(for opening: Binding<PlanOpening>) -> some View {
@@ -322,7 +319,11 @@ private struct WallSheet: View {
         var changed = plan
         do {
             // An untouched field must not turn a measured length into a typed one.
-            if abs(typed - plan.length(wall)) > 0.0006 { changed = try plan.settingLength(typed, of: wall.id) }
+            if wholeRoom && canScaleRoom {
+                changed = try plan.scaledToMatch(typed, wall: wall.id)
+            } else if abs(typed - plan.length(wall)) > 0.0006 {
+                changed = try plan.settingLength(typed, of: wall.id)
+            }
             changed.clampOpenings()
             onChange(changed, plan.isSquared && !changed.isSquared ? "Այս չափով անկյունները էլ ուղիղ 90° չեն" : nil)
             dismiss()

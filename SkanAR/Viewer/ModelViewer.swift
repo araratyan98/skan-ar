@@ -8,6 +8,10 @@ struct ModelViewer: UIViewRepresentable {
     let version: AnyHashable
     var yaw: Float = 0.5
     var pitch: Float = 0.35
+    /// While on, taps put measuring points on the model.
+    var measuring = false
+    /// Receives zero, one or two points, in the model's own metres.
+    var onMeasure: (([SIMD3<Float>]) -> Void)?
     let makeScene: () -> SCNScene?
 
     func makeCoordinator() -> Controller { Controller(yaw: yaw, pitch: pitch) }
@@ -16,6 +20,8 @@ struct ModelViewer: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.show(version: version, make: makeScene)
+        context.coordinator.onMeasure = onMeasure
+        context.coordinator.setMeasuring(measuring)
     }
 
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) { coordinator.stopGliding() }
@@ -30,6 +36,11 @@ struct ModelViewer: UIViewRepresentable {
         private var orbit: OrbitCamera
         private var version: AnyHashable?
         private var glide = CGPoint.zero
+        var onMeasure: (([SIMD3<Float>]) -> Void)?
+        private var measuring = false
+        private var marks: [SIMD3<Float>] = []
+        private let marksNode = SCNNode()
+        private static let marksCategory = 2
         private var link: CADisplayLink?
         private static let fieldOfView: Float = 40 * .pi / 180
 
@@ -65,6 +76,7 @@ struct ModelViewer: UIViewRepresentable {
             cameraNode.camera?.zNear = Double(max(radius * 0.01, 0.0005))
             cameraNode.camera?.zFar = Double(radius * 30)
             scene.rootNode.addChildNode(cameraNode)
+            scene.rootNode.addChildNode(marksNode)
             view.scene = scene
             view.pointOfView = cameraNode
             apply()
@@ -73,7 +85,7 @@ struct ModelViewer: UIViewRepresentable {
         private static func bounds(of root: SCNNode) -> (SIMD3<Float>, SIMD3<Float>) {
             var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
             root.enumerateHierarchy { node, _ in
-                guard let box = node.geometry?.boundingBox else { return }
+                guard node.categoryBitMask != marksCategory, let box = node.geometry?.boundingBox else { return }
                 for x in [box.min.x, box.max.x] {
                     for y in [box.min.y, box.max.y] {
                         for z in [box.min.z, box.max.z] {
@@ -98,6 +110,10 @@ struct ModelViewer: UIViewRepresentable {
             let right = orbit.right, up = orbit.up, back = orbit.back
             cameraNode.simdTransform = simd_float4x4(
                 SIMD4(right, 0), SIMD4(up, 0), SIMD4(back, 0), SIMD4(place, 1))
+            // Marks keep their size on the screen, so zooming in makes placing them finer.
+            for node in marksNode.childNodes where node.geometry is SCNSphere {
+                node.simdScale = SIMD3(repeating: 1 / orbit.zoom)
+            }
         }
 
         // MARK: Fingers
@@ -111,7 +127,9 @@ struct ModelViewer: UIViewRepresentable {
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
             let home = UITapGestureRecognizer(target: self, action: #selector(wentHome))
             home.numberOfTapsRequired = 2
-            for gesture in [turn, move, pinch, home] {
+            let mark = UITapGestureRecognizer(target: self, action: #selector(marked(_:)))
+            mark.require(toFail: home)
+            for gesture in [turn, move, pinch, home, mark] {
                 gesture.delegate = self
                 view.addGestureRecognizer(gesture)
             }
@@ -167,6 +185,57 @@ struct ModelViewer: UIViewRepresentable {
             SCNTransaction.animationDuration = 0.35
             apply()
             SCNTransaction.commit()
+        }
+
+        // MARK: Measuring
+
+        func setMeasuring(_ on: Bool) {
+            guard on != measuring else { return }
+            measuring = on
+            marks = []
+            drawMarks()
+        }
+
+        @objc private func marked(_ gesture: UITapGestureRecognizer) {
+            guard measuring else { return }
+            let options: [SCNHitTestOption: Any] = [
+                .searchMode: SCNHitTestSearchMode.closest.rawValue, .categoryBitMask: 1]
+            guard let hit = view.hitTest(gesture.location(in: view), options: options).first else { return }
+            if marks.count == 2 { marks = [] }
+            marks.append(SIMD3(hit.worldCoordinates.x, hit.worldCoordinates.y, hit.worldCoordinates.z))
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            drawMarks()
+            onMeasure?(marks)
+        }
+
+        private func drawMarks() {
+            marksNode.childNodes.forEach { $0.removeFromParentNode() }
+            for mark in marks {
+                add(SCNSphere(radius: CGFloat(orbit.radius * 0.014))).simdPosition = mark
+            }
+            if marks.count == 2 {
+                let delta = marks[1] - marks[0], size = simd_length(delta)
+                if size > 0 {
+                    let line = add(SCNCylinder(radius: CGFloat(orbit.radius * 0.0025), height: CGFloat(size)))
+                    line.simdPosition = (marks[0] + marks[1]) / 2
+                    line.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: delta / size)
+                }
+            }
+            apply()
+        }
+
+        private func add(_ shape: SCNGeometry) -> SCNNode {
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor.systemOrange
+            // Visible even where the line passes through the model.
+            material.readsFromDepthBuffer = false
+            shape.materials = [material]
+            let node = SCNNode(geometry: shape)
+            node.categoryBitMask = Self.marksCategory
+            node.renderingOrder = 10
+            marksNode.addChildNode(node)
+            return node
         }
 
         // MARK: Gliding to a stop after the finger leaves

@@ -1,9 +1,11 @@
 import AVFoundation
+import CoreMotion
 import RealityKit
 import SwiftUI
 
 /// Fast: one walk around, then straight to 3D. Best: three heights and the underside.
-enum ScanQuality { case fast, best }
+/// Car: part of something large that stays in place, for making new parts on a computer.
+enum ScanQuality { case fast, best, car }
 
 #if !targetEnvironment(simulator)
 /// Drives one scan: aim → box → photos → 3D model.
@@ -46,6 +48,12 @@ final class CaptureFlow: ObservableObject {
     private var closed = false
     private var watchers: [Task<Void, Never>] = []
     private var builder: Task<Void, Never>?
+    private let motion = CMMotionManager()
+    private var lastShot: CMQuaternion?
+    private var lapDone = false
+    private var hasProblem = false
+    /// One lap is enough for a clean model only with this many views.
+    static let fastPhotos = 40
 
     init(library: ScanLibrary, quality: ScanQuality, resume scan: PendingScan? = nil) {
         self.quality = quality
@@ -92,7 +100,7 @@ final class CaptureFlow: ObservableObject {
         // A failed attempt may have left files that would stop the next one.
         library.discardWork(id)
         do {
-            try library.prepareWork(id)
+            try library.prepareWork(id, area: quality == .car)
         } catch {
             phase = .failed(error.localizedDescription)
             return
@@ -100,7 +108,13 @@ final class CaptureFlow: ObservableObject {
         let session = ObjectCaptureSession()
         var configuration = ObjectCaptureSession.Configuration()
         configuration.checkpointDirectory = library.checkpointFolder(id)
+        // Extra photos that the phone cannot use still make the model on a computer finer.
+        configuration.isOverCaptureEnabled = quality == .car
         self.session = session
+        lapDone = false
+        lastShot = nil
+        motion.deviceMotionUpdateInterval = 0.1
+        motion.startDeviceMotionUpdates()
         watch(session)
         session.start(imagesDirectory: library.imagesFolder(id), configuration: configuration)
         handle(session.state, from: session)
@@ -116,12 +130,33 @@ final class CaptureFlow: ObservableObject {
             guard self.session === session else { return }
             if photoCount != session.numberOfShotsTaken { photoCount = session.numberOfShotsTaken }
             if canShoot != session.canRequestImageCapture { canShoot = session.canRequestImageCapture }
+            shootWhileMoving(session)
             if phase == .preparing, ContinuousClock.now - begin > .seconds(12) {
                 cameraDidNotStart(session)
                 return
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(phase == .shooting ? 150 : 400))
         }
+    }
+
+    /// Takes a photo at every five degrees of the walk, more often than the system does by
+    /// itself. One lap then gives enough views, and nobody has to wait for the shutter.
+    private func shootWhileMoving(_ session: ObjectCaptureSession) {
+        guard phase == .shooting, quality != .car else { return }
+        if quality == .fast, lapDone, photoCount >= Self.fastPhotos {
+            lapDone = false
+            finishShooting()
+            return
+        }
+        guard !hasProblem, !passCompleted, session.canRequestImageCapture,
+              photoCount < (quality == .fast ? 70 : 160), let now = motion.deviceMotion?.attitude.quaternion
+        else { return }
+        if let last = lastShot {
+            let same = abs(now.w * last.w + now.x * last.x + now.y * last.y + now.z * last.z)
+            guard 2 * acos(min(same, 1)) > 5 * .pi / 180 else { return }
+        }
+        lastShot = now
+        session.requestImageCapture()
     }
 
     private func cameraDidNotStart(_ session: ObjectCaptureSession) {
@@ -185,6 +220,8 @@ final class CaptureFlow: ObservableObject {
 
     private func handle(_ feedback: Set<ObjectCaptureSession.Feedback>) {
         canFlip = !feedback.contains(.objectNotFlippable)
+        hasProblem = !feedback.isDisjoint(with: [
+            .movingTooFast, .outOfFieldOfView, .objectTooClose, .objectTooFar, .environmentTooDark, .overCapturing])
         // Most blocking problem first: only one hint fits on the screen.
         let messages: [(ObjectCaptureSession.Feedback, String)] = [
             (.environmentTooDark, "Շատ մութ է, լույս միացրու"),
@@ -200,10 +237,14 @@ final class CaptureFlow: ObservableObject {
     }
 
     private func handlePass(_ completed: Bool) {
-        if completed && quality == .fast && canFinish {
-            finishShooting()
-        } else {
-            passCompleted = completed
+        switch quality {
+        case .fast:
+            guard completed, !lapDone else { return }
+            lapDone = true
+            // Too few views yet: keep the camera going instead of stopping with a poor model.
+            if photoCount < Self.fastPhotos { session?.beginNewScanPass() }
+        case .best: passCompleted = completed
+        case .car: break
         }
     }
 
@@ -218,7 +259,9 @@ final class CaptureFlow: ObservableObject {
     }
 
     func resetBox() { _ = session?.resetDetection() }
+    /// From the box, or for a car part directly: without a box the system scans the whole area.
     func startShooting() { session?.startCapturing() }
+    var isLapDone: Bool { lapDone }
 
     func anotherPass() {
         passCompleted = false
@@ -241,6 +284,7 @@ final class CaptureFlow: ObservableObject {
     private func releaseSession() {
         watchers.forEach { $0.cancel() }
         watchers = []
+        motion.stopDeviceMotionUpdates()
         lastState = nil
         session = nil
     }
@@ -257,6 +301,8 @@ final class CaptureFlow: ObservableObject {
             try? FileManager.default.removeItem(at: library.draftModelURL(id))
             var configuration = PhotogrammetrySession.Configuration()
             configuration.checkpointDirectory = library.checkpointFolder(id)
+            // A car part has no background to cut away: everything in view is wanted.
+            if quality == .car { configuration.isObjectMaskingEnabled = false }
             let session = try PhotogrammetrySession(
                 input: library.imagesFolder(id), configuration: configuration)
             // Leaving the screen midway must also stop the heavy work.
@@ -279,8 +325,8 @@ final class CaptureFlow: ObservableObject {
             }
             guard !closed else { return }
             let size = Self.measure(library.draftModelURL(id))
-            let name = "Սկան " + Date().formatted(date: .numeric, time: .shortened)
-            phase = .done(try library.finish(id, name: name, size: size))
+            let name = (quality == .car ? "Մեքենա " : "Սկան ") + Date().formatted(date: .numeric, time: .shortened)
+            phase = .done(try library.finish(id, name: name, size: size, keepPhotos: quality == .car))
         } catch {
             guard !closed else { return }
             phase = .failed(error.localizedDescription)

@@ -1,0 +1,84 @@
+import Foundation
+import SceneKit
+
+/// Reads the triangles out of a loaded 3D file.
+enum SceneMesh {
+    static func read(_ root: SCNNode) -> TriangleMesh {
+        var mesh = TriangleMesh()
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry, var part = read(geometry) else { return }
+            part.points = part.points.map { point in
+                let moved = node.simdWorldTransform * SIMD4(point, 1)
+                return SIMD3(moved.x, moved.y, moved.z)
+            }
+            mesh.append(part)
+        }
+        return mesh
+    }
+
+    private static func read(_ geometry: SCNGeometry) -> TriangleMesh? {
+        guard let position = geometry.sources.firstIndex(where: { $0.semantic == .vertex }) else { return nil }
+        let source = geometry.sources[position]
+        guard source.usesFloatComponents, source.bytesPerComponent == 4, source.componentsPerVector >= 3 else { return nil }
+        var mesh = TriangleMesh()
+        source.data.withUnsafeBytes { bytes in
+            mesh.points = (0..<source.vectorCount).map { index in
+                let start = source.dataOffset + index * source.dataStride
+                return SIMD3(bytes.loadUnaligned(fromByteOffset: start, as: Float.self),
+                             bytes.loadUnaligned(fromByteOffset: start + 4, as: Float.self),
+                             bytes.loadUnaligned(fromByteOffset: start + 8, as: Float.self))
+            }
+        }
+        let channel = geometry.sourceChannels.flatMap { position < $0.count ? $0[position].intValue : nil } ?? 0
+        for element in geometry.elements { mesh.triangles += triangles(element, channel: channel) }
+        let limit = Int32(mesh.points.count)
+        mesh.triangles.removeAll { $0.max() >= limit || $0.min() < 0 }
+        return mesh
+    }
+
+    private static func triangles(_ element: SCNGeometryElement, channel: Int) -> [SIMD3<Int32>] {
+        let size = element.bytesPerIndex
+        let numbers: [Int32] = element.data.withUnsafeBytes { bytes in
+            (0..<bytes.count / max(size, 1)).map { index in
+                switch size {
+                case 1: Int32(bytes[index])
+                case 2: Int32(bytes.loadUnaligned(fromByteOffset: index * 2, as: UInt16.self))
+                default: Int32(truncatingIfNeeded: bytes.loadUnaligned(fromByteOffset: index * 4, as: UInt32.self))
+                }
+            }
+        }
+        // Files may number positions and texture points separately.
+        let channels = max(element.indicesChannelCount, 1)
+        func pick(_ list: [Int32], total: Int) -> [Int32] {
+            guard channels > 1 else { return Array(list.prefix(total)) }
+            return (0..<total).compactMap { index in
+                let place = element.hasInterleavedIndicesChannels ? index * channels + channel : channel * total + index
+                return place < list.count ? list[place] : nil
+            }
+        }
+        switch element.primitiveType {
+        case .triangles:
+            let list = pick(numbers, total: element.primitiveCount * 3)
+            return stride(from: 0, to: list.count - list.count % 3, by: 3).map { SIMD3(list[$0], list[$0 + 1], list[$0 + 2]) }
+        case .triangleStrip:
+            let list = pick(numbers, total: element.primitiveCount + 2)
+            guard list.count >= 3 else { return [] }
+            return (0..<list.count - 2).map {
+                $0 % 2 == 0 ? SIMD3(list[$0], list[$0 + 1], list[$0 + 2]) : SIMD3(list[$0 + 1], list[$0], list[$0 + 2])
+            }
+        case .polygon:
+            // First the corner count of every polygon, then all corners.
+            let counts = numbers.prefix(element.primitiveCount).map(Int.init)
+            let list = pick(Array(numbers.dropFirst(counts.count)), total: counts.reduce(0, +))
+            var result: [SIMD3<Int32>] = [], start = 0
+            for count in counts {
+                guard count >= 3, start + count <= list.count else { break }
+                for corner in 1..<count - 1 { result.append(SIMD3(list[start], list[start + corner], list[start + corner + 1])) }
+                start += count
+            }
+            return result
+        default:
+            return []
+        }
+    }
+}
