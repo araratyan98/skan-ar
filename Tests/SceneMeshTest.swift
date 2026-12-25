@@ -13,6 +13,9 @@ enum SceneMeshTest {
         scene.rootNode.addChildNode(SCNNode(geometry: SCNSphere(radius: 0.03)))
         try check("made in code", scene)
 
+        scene.rootNode.enumerateHierarchy { node, _ in node.geometry = node.geometry.map(SceneMesh.plain) }
+        try check("made plain", scene)
+
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mesh-test.usdz")
         guard scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else { fatalError("no usdz") }
         try check("read from usdz", SCNScene(url: url))

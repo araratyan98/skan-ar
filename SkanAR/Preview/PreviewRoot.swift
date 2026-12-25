@@ -30,7 +30,7 @@ struct PreviewRoot: View {
 
     private func addSample() throws {
         let id = UUID(), scene = SCNScene()
-        let body = SCNNode(geometry: SCNBox(width: 1.6, height: 0.45, length: 0.3, chamferRadius: 0.08))
+        let body = SCNNode(geometry: SceneMesh.plain(SCNBox(width: 1.6, height: 0.45, length: 0.3, chamferRadius: 0.08)))
         scene.rootNode.addChildNode(body)
         try store.library.prepareWork(id)
         guard scene.write(to: store.library.draftModelURL(id), options: nil, delegate: nil, progressHandler: nil) else { return }

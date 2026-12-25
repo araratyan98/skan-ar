@@ -72,7 +72,7 @@ enum PlanScene {
     ) {
         let shape = SCNBox(width: box.0, height: box.1, length: box.2, chamferRadius: 0)
         shape.materials = [paint]
-        let node = SCNNode(geometry: shape)
+        let node = SCNNode(geometry: SceneMesh.plain(shape))
         node.position = SCNVector3(Float(point.x), Float(bottom + box.1 / 2), Float(point.y))
         // The plan's y axis is the scene's z axis, which reverses the turning direction.
         node.eulerAngles.y = Float(-angle)
@@ -91,7 +91,7 @@ enum PlanScene {
         path.close()
         let shape = SCNShape(path: path, extrusionDepth: 0.05)
         shape.materials = [paint(UIColor(red: 0.78, green: 0.62, blue: 0.45, alpha: 1))]
-        let node = SCNNode(geometry: shape)
+        let node = SCNNode(geometry: SceneMesh.plain(shape))
         node.eulerAngles.x = -.pi / 2
         node.position.y = -0.026
         scene.rootNode.addChildNode(node)
