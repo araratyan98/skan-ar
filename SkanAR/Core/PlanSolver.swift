@@ -99,10 +99,7 @@ extension FloorPlan {
         var result = self
         let xs = columns.settle(turned.map(\.x)), ys = rows.settle(turned.map(\.y))
         result.corners = zip(xs, ys).map { PlanPoint(x: $0, y: $1) }
-        for index in result.items.indices {
-            result.items[index].center = items[index].center.rotated(by: turn)
-            result.items[index].angle = items[index].angle + turn
-        }
+        result.carry(from: corners, turn: turn)
         result.isSquared = true
         result.clampOpenings()
         // A slanted wall is not covered by the rules above, so check instead of assuming.
@@ -132,6 +129,7 @@ extension FloorPlan {
                 changed.corners[wall.end] = b - push
             }
             if worst < 0.0002 {
+                changed.carry(from: corners, turn: 0)
                 changed.isSquared = false
                 changed.clampOpenings()
                 return changed
@@ -162,6 +160,15 @@ extension FloorPlan {
             result.items[position].depth *= factor
             result.items[position].height *= factor
         }
+        result.recesses = recesses?.map {
+            PlanRecess(isNiche: $0.isNiche, shape: $0.shape.map { $0 * factor }, bottom: $0.bottom * factor, top: $0.top * factor)
+        }
+        result.overheads = overheads?.map { beam in
+            var next = PlanOverhead(shape: beam.corners.map { $0 * factor }, bottom: beam.bottom * factor, ceiling: beam.ceiling * factor)
+            next.isPassage = beam.isPassage
+            return next
+        }
+        result.cornerHeights = cornerHeights?.map { $0 * factor }
         result.walls[index].exactLength = size
         return result
     }

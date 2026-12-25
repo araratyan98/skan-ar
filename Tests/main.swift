@@ -205,6 +205,7 @@ for plan in [exact, reversed, ell, crooked, straight, bay, room] {
 }
 
 // MARK: True shape of a room
+testSurvey { check($0, $1) }
 try testSpaces { check($0, $1) }
 
 // MARK: Looking around with the fingers

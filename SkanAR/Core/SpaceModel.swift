@@ -4,6 +4,18 @@ import Foundation
 /// Beams, columns, niches and ceiling steps are simply solid or empty boxes, so nothing
 /// has to be guessed or simplified away.
 struct SpaceModel: Codable, Equatable, Identifiable {
+    /// A door or window opening: the wall is missing there and one can see through.
+    struct Hole: Codable, Equatable {
+        /// The wall stands across this axis, at this place.
+        var axis: Axis
+        var plane: Double
+        /// Along the wall, in the plan's coordinates.
+        var from: Double
+        var to: Double
+        var bottom: Double
+        var top: Double
+    }
+
     enum Cell: UInt8, Codable {
         case solid, air
         /// Something standing on the floor that does not reach the ceiling: furniture, a sill.
@@ -25,7 +37,10 @@ struct SpaceModel: Codable, Equatable, Identifiable {
     /// Degrees by which each wall plane is really turned from square. The model itself is square.
     var leanX: [Double]
     var leanZ: [Double]
-    var keepsLow = false
+    /// Empty houses have no furniture, so whatever stands on the floor belongs to the house.
+    var keepsLow = true
+    /// Optional: rooms measured with earlier versions have none.
+    var holes: [Hole]?
 
     // MARK: Boxes
 
@@ -86,18 +101,164 @@ struct SpaceModel: Codable, Equatable, Identifiable {
             }
         } }
         // Everything at one height that hangs together is one beam, whatever its outline.
-        var found: [PlanOverhead] = []
-        for block in Set(lows.compactMap { $0 }).sorted() {
-            let regions = GridOutline(columns: nx, rows: nz) { i, k in lows[i * nz + k] == block }
-            for loop in regions.loops where GridOutline.area(loop) > 0 {
-                let shape = loop.map { PlanPoint(x: xs[$0.0], y: zs[$0.1]) }
-                let beam = PlanOverhead(shape: shape, bottom: ys[block], ceiling: height)
-                // Crumbs in corners that were hardly seen are not parts of a building.
-                if beam.area > 0.03, min(beam.width, beam.depth) > 0.045 { found.append(beam) }
+        var found: [PlanOverhead] = [], passages = Set<Int>()
+        for region in Self.regions(lows, rows: nz) {
+            guard let beam = overhead(region, block: lows[region[0]] ?? 0, level: j) else { continue }
+            if beam.isPassage == true { passages.formUnion(region) }
+            found.append(beam)
+        }
+        plan.recesses = recesses(at: j)
+        plan.overheads = found
+        plan.rooms = rooms(at: j, without: passages)
+        addHoles(to: &plan, level: level)
+        return plan
+    }
+
+    private func outline(_ region: [Int]) -> [PlanPoint] {
+        let (nx, _, nz) = size, members = Set(region)
+        let shape = GridOutline(columns: nx, rows: nz) { i, k in members.contains(i * nz + k) }
+        return (shape.loops.first ?? []).map { PlanPoint(x: xs[$0.0], y: zs[$0.1]) }
+    }
+
+    private func overhead(_ region: [Int], block: Int, level j: Int) -> PlanOverhead? {
+        var beam = PlanOverhead(shape: outline(region), bottom: ys[block], ceiling: height)
+        // Crumbs in corners that were hardly seen are not parts of a building.
+        guard beam.area > 0.03, min(beam.width, beam.depth) > 0.045 else { return nil }
+        if isPassage(beam, region, j) { beam.isPassage = true }
+        return beam
+    }
+
+    /// Niches and ledges that do not run from floor to ceiling. Hanging parts are beams.
+    private func recesses(at level: Int) -> [PlanRecess] {
+        let (nx, ny, nz) = size
+        /// Runs of air in one column, as first box and the box after the last.
+        func runs(_ i: Int, _ k: Int) -> [(Int, Int)] {
+            var result: [(Int, Int)] = [], start: Int?
+            for j in 0...ny {
+                if j < ny, isAir(i, j, k) { if start == nil { start = j } } else if let first = start {
+                    result.append((first, j))
+                    start = nil
+                }
+            }
+            return result
+        }
+        let floor = 1
+        var niches = [Int?](repeating: nil, count: nx * nz), ledges = niches
+        for i in 0..<nx { for k in 0..<nz {
+            let all = runs(i, k)
+            if isAir(i, level, k) {
+                // Air at the cut, but something stands on the floor below it.
+                if let run = all.first(where: { $0.0 <= level && $0.1 > level }), run.0 > floor { ledges[i * nz + k] = run.0 }
+            } else if let run = all.first {
+                niches[i * nz + k] = run.0 * 1000 + run.1
+            }
+        } }
+        var result: [PlanRecess] = []
+        for region in Self.regions(niches, rows: nz) {
+            let value = niches[region[0]] ?? 0
+            result.append(PlanRecess(isNiche: true, shape: outline(region), bottom: ys[value / 1000], top: ys[value % 1000]))
+        }
+        for region in Self.regions(ledges, rows: nz) {
+            result.append(PlanRecess(isNiche: false, shape: outline(region), bottom: 0, top: ys[ledges[region[0]] ?? 0]))
+        }
+        return result.filter { $0.shape.count >= 4 && $0.depth > 0.045 && $0.width > 0.08 && $0.height > 0.08 }
+            .sorted { $0.width * $0.depth > $1.width * $1.depth }
+    }
+
+    /// Boxes, seen from above, of every closed-off space at a level, and of the doorways
+    /// and windows between them.
+    func spaces(at level: Double) -> (rooms: [[Int]], passages: [[Int]]) {
+        let (nx, ny, nz) = size, j = layer(ys, at: level)
+        var lows = [Int?](repeating: nil, count: nx * nz)
+        for i in 0..<nx { for k in 0..<nz where isAir(i, j, k) {
+            lows[i * nz + k] = (j + 1..<max(ny, j + 1)).first { (above: Int) -> Bool in !isAir(i, above, k) }
+        } }
+        let passages = Self.regions(lows, rows: nz).filter { region in
+            let block = lows[region[0]] ?? 0
+            return ys[block] < height - 0.001 && overhead(region, block: block, level: j)?.isPassage == true
+        }
+        let taken = Set(passages.flatMap { $0 })
+        let open: [Int?] = (0..<nx * nz).map { isAir($0 / nz, j, $0 % nz) && !taken.contains($0) ? 1 : nil }
+        return (Self.regions(open, rows: nz), passages)
+    }
+
+    /// Neighbouring boxes with equal values, as lists of indices.
+    private static func regions(_ values: [Int?], rows: Int) -> [[Int]] {
+        var visited = Set<Int>(), result: [[Int]] = []
+        for start in values.indices where values[start] != nil && !visited.contains(start) {
+            var region = [start], queue = [start]
+            visited.insert(start)
+            while let here = queue.popLast() {
+                let k = here % rows
+                for next in [here - rows, here + rows, k > 0 ? here - 1 : -1, k + 1 < rows ? here + 1 : -1]
+                where values.indices.contains(next) && values[next] == values[start] {
+                    if visited.insert(next).inserted {
+                        region.append(next)
+                        queue.append(next)
+                    }
+                }
+            }
+            result.append(region.sorted())
+        }
+        return result
+    }
+
+    /// The wall above a doorway: short, low, open on both faces and held by walls at both ends.
+    private func isPassage(_ beam: PlanOverhead, _ region: [Int], _ j: Int) -> Bool {
+        let (_, _, nz) = size
+        guard beam.across <= 0.7, max(beam.width, beam.depth) <= 2.2, beam.bottom <= 2.6 else { return false }
+        let columns = region.map { $0 / nz }, ks = region.map { $0 % nz }
+        guard let i0 = columns.min(), let i1 = columns.max(), let k0 = ks.min(), let k1 = ks.max() else { return false }
+        let left = (k0...k1).filter { isAir(i0 - 1, j, $0) }.count, right = (k0...k1).filter { isAir(i1 + 1, j, $0) }.count
+        let above = (i0...i1).filter { isAir($0, j, k0 - 1) }.count, below = (i0...i1).filter { isAir($0, j, k1 + 1) }.count
+        let crossesX = left > 0 && right > 0 && above == 0 && below == 0
+        let crossesZ = above > 0 && below > 0 && left == 0 && right == 0
+        return crossesX || crossesZ
+    }
+
+    private func rooms(at j: Int, without passages: Set<Int>) -> [PlanRoom] {
+        let (nx, ny, nz) = size
+        let open: [Int?] = (0..<nx * nz).map { isAir($0 / nz, j, $0 % nz) && !passages.contains($0) ? 1 : nil }
+        var result: [PlanRoom] = []
+        for region in Self.regions(open, rows: nz) {
+            let members = Set(region)
+            var area = 0.0, top = 0.0
+            for index in region {
+                let i = index / nz, k = index % nz
+                area += (xs[i + 1] - xs[i]) * (zs[k + 1] - zs[k])
+                if let last = (0..<ny).last(where: { isAir(i, $0, k) }) { top = max(top, ys[last + 1]) }
+            }
+            guard area > 0.8 else { continue }
+            // The number goes into the largest free rectangle.
+            let pieces = GridOutline.rectangles(columns: nx, rows: nz) { i, k in members.contains(i * nz + k) ? 1 : nil }
+            let sizes = pieces.map { min(xs[$0.right] - xs[$0.left], zs[$0.bottom] - zs[$0.top]) }
+            guard let best = sizes.indices.max(by: { sizes[$0] < sizes[$1] }) else { continue }
+            let piece = pieces[best]
+            let place = PlanPoint(x: (xs[piece.left] + xs[piece.right]) / 2, y: (zs[piece.top] + zs[piece.bottom]) / 2)
+            result.append(PlanRoom(number: 0, area: area, height: top, place: place))
+        }
+        result.sort { $0.area > $1.area }
+        for index in result.indices { result[index].number = index + 1 }
+        return result
+    }
+
+    private func addHoles(to plan: inout FloorPlan, level: Double) {
+        for hole in holes ?? [] {
+            for wall in plan.walls {
+                let (a, b) = plan.ends(wall)
+                let isAcross = hole.axis == .x ? abs(a.x - b.x) < 0.001 : abs(a.y - b.y) < 0.001
+                let place = hole.axis == .x ? a.x : a.y
+                guard isAcross, abs(place - hole.plane) < 0.015 else { continue }
+                let start = hole.axis == .x ? a.y : a.x, end = hole.axis == .x ? b.y : b.x
+                let low = max(hole.from, min(start, end)), high = min(hole.to, max(start, end))
+                guard high - low > 0.3 else { continue }
+                let isDoor = hole.bottom < 0.12
+                plan.openings.append(PlanOpening(
+                    kind: isDoor ? .door : .window, wall: wall.id, offset: start < end ? low - start : start - high,
+                    width: high - low, height: hole.top - (isDoor ? 0 : hole.bottom), sill: isDoor ? 0 : hole.bottom))
+                break
             }
         }
-        plan.overheads = found
-        return plan
     }
 
     /// Upright cut seen from the side. Heights grow upwards on the page.
@@ -249,6 +410,19 @@ struct SpaceModel: Codable, Equatable, Identifiable {
         let old = planes[high] - planes[low], start = planes[low], factor = exact / old
         for index in planes.indices where index > low {
             planes[index] = index <= high ? start + (planes[index] - start) * factor : planes[index] + exact - old
+        }
+        // Openings keep their place in the wall.
+        func moved(_ value: Double) -> Double {
+            if value <= start { return value }
+            return value < start + old ? start + (value - start) * factor : value + exact - old
+        }
+        holes = holes?.map { hole in
+            var hole = hole
+            if hole.axis == axis { hole.plane = moved(hole.plane) }
+            let isAlong = (hole.axis == .x && axis == .z) || (hole.axis == .z && axis == .x)
+            if isAlong { (hole.from, hole.to) = (moved(hole.from), moved(hole.to)) }
+            if axis == .y { (hole.bottom, hole.top) = (moved(hole.bottom), moved(hole.top)) }
+            return hole
         }
         switch axis {
         case .x: xs = planes
@@ -442,6 +616,8 @@ struct PlanOverhead: Codable, Hashable {
     var ceiling: Double
     /// Its true outline when that is not a plain rectangle.
     var shape: [PlanPoint]?
+    /// The wall over a doorway, not a beam.
+    var isPassage: Bool?
 
     init(x: Double, y: Double, width: Double, depth: Double, bottom: Double, ceiling: Double) {
         self.x = x
@@ -471,7 +647,7 @@ struct PlanOverhead: Codable, Hashable {
 
     var drop: Double { ceiling - bottom }
     /// Narrow ones are beams; a wide one is a lower part of the ceiling.
-    var isBeam: Bool { across <= 0.8 }
+    var isBeam: Bool { across <= 0.8 && isPassage != true }
     var middle: PlanPoint { PlanPoint(x: x + width / 2, y: y + depth / 2) }
     var corners: [PlanPoint] {
         shape ?? [PlanPoint(x: x, y: y), PlanPoint(x: x + width, y: y),

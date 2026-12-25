@@ -21,11 +21,11 @@ struct DepthFrame {
 
 extension DepthFrame {
     /// Reliable points around the middle of the picture, `share` of its width and height.
-    func patch(share: Float) -> [SIMD3<Float>] {
+    func patch(share: Float, step: Int = 2) -> [SIMD3<Float>] {
         let halfX = Int(Float(width) * share / 2), halfY = Int(Float(height) * share / 2)
         var points: [SIMD3<Float>] = []
-        for row in stride(from: height / 2 - halfY, to: height / 2 + halfY, by: 2) {
-            for column in stride(from: width / 2 - halfX, to: width / 2 + halfX, by: 2) {
+        for row in stride(from: height / 2 - halfY, to: height / 2 + halfY, by: step) {
+            for column in stride(from: width / 2 - halfX, to: width / 2 + halfX, by: step) {
                 let index = row * width + column, far = depth[index]
                 guard confidence[index] >= 2, far > 0.25, far < 4.8 else { continue }
                 let x = (Float(column) - centreX) / focalX * far, y = -(Float(row) - centreY) / focalY * far
@@ -33,6 +33,67 @@ extension DepthFrame {
             }
         }
         return points
+    }
+}
+
+extension DepthFrame {
+    /// A measured spot of a smooth surface.
+    struct Spot {
+        var position: SIMD3<Float>
+        /// Points towards the camera.
+        var normal: SIMD3<Float>
+        var distance: Float
+        /// 1 when looked at squarely, near 0 when seen edge-on.
+        var facing: Float
+    }
+
+    private func point(_ column: Int, _ row: Int) -> SIMD3<Float>? {
+        let index = row * width + column
+        let middle = depth[index]
+        guard confidence[index] >= 2, middle > 0.25, middle < 4.8 else { return nil }
+        // Averaging with the neighbours on the same surface calms the sensor's jitter.
+        var sum: Float = 0, count: Float = 0
+        for near in [index, index - 1, index + 1, index - width, index + width,
+                     index - width - 1, index - width + 1, index + width - 1, index + width + 1]
+        where depth.indices.contains(near) && abs(depth[near] - middle) < middle * 0.03 {
+            sum += depth[near]
+            count += 1
+        }
+        let far = sum / count
+        let x = (Float(column) - centreX) / focalX * far
+        let y = -(Float(row) - centreY) / focalY * far
+        return position + axisX * x + axisY * y - axisZ * far
+    }
+
+    /// Spots with their direction, on every `step`-th pixel. Edges are left out.
+    func surfaces(step: Int) -> [Spot] {
+        let reach = 4
+        var result: [Spot] = []
+        result.reserveCapacity(width * height / (step * step))
+        for row in stride(from: reach, to: height - reach, by: step) {
+            for column in stride(from: reach, to: width - reach, by: step) {
+                guard let here = point(column, row),
+                      let left = point(column - reach, row), let right = point(column + reach, row),
+                      let above = point(column, row - reach), let below = point(column, row + reach) else { continue }
+                let view = here - position, distance = Vector.length(view)
+                // On a flat surface the middle lies halfway between its neighbours. Points at
+                // edges do not, and there the sensor blends near and far: leave them out.
+                let bend = max(Vector.length(left + right - here * 2), Vector.length(above + below - here * 2))
+                guard bend < 0.012 + 0.012 * distance else { continue }
+                var normal = Vector.cross(right - left, above - below)
+                let size = Vector.length(normal)
+                guard size > 0 else { continue }
+                normal /= size
+                var facing = -Vector.dot(normal, view) / distance
+                if facing < 0 {
+                    normal = -normal
+                    facing = -facing
+                }
+                guard facing > 0.3 else { continue }
+                result.append(Spot(position: here, normal: normal, distance: distance, facing: facing))
+            }
+        }
+        return result
     }
 }
 
@@ -70,50 +131,9 @@ struct SpaceCloud {
         }
         path.append(frame.position)
 
-        func point(_ column: Int, _ row: Int) -> SIMD3<Float>? {
-            let index = row * frame.width + column
-            let middle = frame.depth[index]
-            guard frame.confidence[index] >= 2, middle > 0.25, middle < 4.8 else { return nil }
-            // Averaging with the neighbours on the same surface calms the sensor's jitter.
-            var sum: Float = 0, count: Float = 0
-            for near in [index, index - 1, index + 1, index - frame.width, index + frame.width,
-                         index - frame.width - 1, index - frame.width + 1, index + frame.width - 1, index + frame.width + 1]
-            where frame.depth.indices.contains(near) && abs(frame.depth[near] - middle) < middle * 0.03 {
-                sum += frame.depth[near]
-                count += 1
-            }
-            let depth = sum / count
-            let x = (Float(column) - frame.centreX) / frame.focalX * depth
-            let y = -(Float(row) - frame.centreY) / frame.focalY * depth
-            return frame.position + frame.axisX * x + frame.axisY * y - frame.axisZ * depth
-        }
-
-        let reach = 4
-        var count = 0
-        for row in stride(from: reach, to: frame.height - reach, by: 3) {
-            for column in stride(from: reach, to: frame.width - reach, by: 3) {
-                guard let here = point(column, row),
-                      let left = point(column - reach, row), let right = point(column + reach, row),
-                      let above = point(column, row - reach), let below = point(column, row + reach) else { continue }
-                let view = here - frame.position, distance = Vector.length(view)
-                // On a flat surface the middle lies halfway between its neighbours. Points at
-                // edges do not, and there the sensor blends near and far: leave them out.
-                let bend = max(Vector.length(left + right - here * 2), Vector.length(above + below - here * 2))
-                guard bend < 0.012 + 0.012 * distance else { continue }
-                var normal = Vector.cross(right - left, above - below)
-                let size = Vector.length(normal)
-                guard size > 0 else { continue }
-                normal /= size
-                var facing = -Vector.dot(normal, view) / distance
-                if facing < 0 {
-                    normal = -normal
-                    facing = -facing
-                }
-                guard facing > 0.3 else { continue }
-                addSample(here, normal, weight: facing / max(distance * distance, 0.25))
-                count += 1
-                if count % 2 == 0 { clear(from: frame.position, to: here, distance: distance) }
-            }
+        for (index, spot) in frame.surfaces(step: 3).enumerated() {
+            addSample(spot.position, spot.normal, weight: spot.facing / max(spot.distance * spot.distance, 0.25))
+            if index % 2 == 1 { clear(from: frame.position, to: spot.position, distance: spot.distance) }
         }
     }
 

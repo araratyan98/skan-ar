@@ -24,6 +24,8 @@ struct PlanWall: Codable, Hashable, Identifiable {
     var end: Int
     /// A length typed in by the user (laser meter, tape). Corrections must keep it.
     var exactLength: Double?
+    /// Likely error of the measured length, in metres, when it is known.
+    var error: Double?
 }
 
 struct PlanOpening: Codable, Hashable, Identifiable {
@@ -47,6 +49,40 @@ struct PlanItem: Codable, Hashable, Identifiable {
     var depth: Double
     var height: Double
     var angle: Double
+}
+
+/// One room of a flat, for its number, area and height on the drawing.
+struct PlanRoom: Codable, Hashable {
+    var number: Int
+    var area: Double
+    var height: Double
+    var place: PlanPoint
+}
+
+/// A part of a wall that is deeper or stands out, but not over the whole height, so that a
+/// plan cut at one height would miss it or tell only half of it.
+struct PlanRecess: Codable, Hashable {
+    var isNiche: Bool
+    var shape: [PlanPoint]
+    var bottom: Double
+    var top: Double
+
+    private var sides: (Double, Double) {
+        guard shape.count >= 3 else { return (0, 0) }
+        // Measured along its own first side, because walls may run at any angle.
+        let along: PlanPoint = (shape[1] - shape[0]).unit
+        let a = shape.map { ($0 - shape[0]).dot(along) }, b = shape.map { ($0 - shape[0]).cross(along) }
+        return ((a.max() ?? 0) - (a.min() ?? 0), (b.max() ?? 0) - (b.min() ?? 0))
+    }
+    var width: Double { max(sides.0, sides.1) }
+    var depth: Double { min(sides.0, sides.1) }
+    var height: Double { top - bottom }
+    var middle: PlanPoint { shape.reduce(PlanPoint(x: 0, y: 0)) { $0 + $1 } * (1 / Double(max(shape.count, 1))) }
+
+    /// "Խորշ 80×25, h 0.00–1.00": width and depth in centimetres, heights in metres.
+    var label: String {
+        String(format: "%@ %.0f×%.0f, h %.2f–%.2f", isNiche ? "Խորշ" : "Ելուստ", width * 100, depth * 100, bottom, top)
+    }
 }
 
 struct PlanLine: Codable, Hashable {
@@ -78,6 +114,12 @@ struct FloorPlan: Codable, Hashable, Identifiable {
     var columns: [PlanOverhead]?
     /// Thin lines on an upright cut: edges seen behind it.
     var details: [PlanLine]?
+    /// Low or high niches and ledges.
+    var recesses: [PlanRecess]?
+    /// Separate rooms when the plan holds more than one.
+    var rooms: [PlanRoom]?
+    /// Room height at every corner, in the order of `corners`.
+    var cornerHeights: [Double]?
 
     func index(of wall: UUID) -> Int? { walls.firstIndex { $0.id == wall } }
     func ends(_ wall: PlanWall) -> (PlanPoint, PlanPoint) { (corners[wall.start], corners[wall.end]) }
@@ -202,6 +244,30 @@ struct FloorPlan: Codable, Hashable, Identifiable {
             let stretch = max(sum.dot(sum) / 2, 0.25)
             return here + sum * (thickness / stretch)
         }
+    }
+
+    /// Lines from corner to corner inside the room. Checking them with a tape shows at once
+    /// whether the angles are right, which wall lengths alone never do.
+    var diagonals: [(from: Int, to: Int, length: Double)] {
+        guard let loop, loop.count >= 4 else { return [] }
+        let shape = loop.map { corners[$0] }, count = shape.count
+        var all: [(from: Int, to: Int, length: Double)] = []
+        for a in 0..<count {
+            for b in a + 2..<max(count, a + 2) where !(a == 0 && b == count - 1) {
+                let way: PlanPoint = shape[b] - shape[a]
+                let isInside = (1..<40).allSatisfy { Self.contains(shape, shape[a] + way * (Double($0) / 40)) }
+                if isInside { all.append((loop[a], loop[b], way.length)) }
+            }
+        }
+        // The long ones say most, and each corner needs to be checked only once or twice.
+        var used: [Int: Int] = [:], result: [(from: Int, to: Int, length: Double)] = []
+        for line in all.sorted(by: { $0.length > $1.length }) where result.count < 4 {
+            guard used[line.from, default: 0] < 1, used[line.to, default: 0] < 1 else { continue }
+            used[line.from, default: 0] += 1
+            used[line.to, default: 0] += 1
+            result.append(line)
+        }
+        return result
     }
 
     func openings(on wall: UUID) -> [PlanOpening] {

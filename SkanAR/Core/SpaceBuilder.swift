@@ -64,13 +64,25 @@ struct SpaceBuilder {
         var labels = label(grid)
         keepVisited(&labels, grid)
         dropUnproven(&labels, grid)
+        let holes = holes()
         markLow(&labels, grid)
+        dropUnprovenLow(&labels, grid)
 
         let origin = SIMD3(grid[0][1], floor.offset, grid[2][1])
         var model = SpaceModel(
             name: name, xs: grid[0].map { Double($0 - origin.x) }, ys: grid[1].map { Double($0 - origin.y) },
             zs: grid[2].map { Double($0 - origin.z) }, cells: labels, agreement: 0,
             leanX: [0] + planes[0].map { Double($0.lean) } + [0], leanZ: [0] + planes[2].map { Double($0.lean) } + [0])
+        model.holes = holes.map { hole in
+            var hole = hole
+            let along = hole.axis == .x ? origin.z : origin.x
+            hole.plane -= Double(hole.axis == .x ? origin.x : origin.z)
+            hole.from -= Double(along)
+            hole.to -= Double(along)
+            hole.bottom -= Double(origin.y)
+            hole.top -= Double(origin.y)
+            return hole
+        }
         model.markHung()
         model.removeUnusedPlanes()
         let dots = SpaceDots(points.map { $0.position - origin })
@@ -185,6 +197,14 @@ struct SpaceBuilder {
                 for (number, side) in plane.seen.enumerated() where side.count >= Int(Self.smallestFace / Self.cover / Self.cover) {
                     // How far this face stands forward into the room.
                     let forward = number == 1 ? plane.offset : -plane.offset
+                    // A niche or a window is a gap in the face around it, and ends where the
+                    // gap does, a little inside the last places that were seen.
+                    for gap in Self.gaps(in: side) {
+                        for (across, low, high) in [((axis + 1) % 3, gap.lowU, gap.highU), ((axis + 2) % 3, gap.lowV, gap.highV)] {
+                            offers[across].append(Offer(offset: Float(low) * Self.cover + 0.03, length: 0, from: axis * 2 + number, forward: forward))
+                            offers[across].append(Offer(offset: Float(high + 1) * Self.cover - 0.03, length: 0, from: axis * 2 + number, forward: forward))
+                        }
+                    }
                     for (part, across) in [(0, (axis + 1) % 3), (1, (axis + 2) % 3)] {
                         var profile: [Int: Int] = [:]
                         for key in side { profile[(part == 0 ? key / 10_000 : key % 10_000) - 5000, default: 0] += 1 }
@@ -211,15 +231,38 @@ struct SpaceBuilder {
             // A column's front ends where the column does, while the wall behind it only ends
             // where the column hides it. So the face standing further forward decides.
             let trueEdges = offers[axis].filter { offer in
-                !offers[axis].contains { $0.from == offer.from && $0.forward > offer.forward + 0.05 && abs($0.offset - offer.offset) < 0.15 }
+                !offers[axis].contains { $0.from == offer.from && $0.forward > offer.forward + 0.05 && abs($0.offset - offer.offset) < 0.25 }
             }
-            for offer in trueEdges.sorted(by: { $0.length < $1.length }) where added < 14 {
+            for offer in trueEdges.sorted(by: { $0.length < $1.length }) where added < 24 {
                 guard offer.offset > first + 0.06, offer.offset < last - 0.06, axis != 1 || offer.offset > floor + 0.06,
                       !planes[axis].contains(where: { abs($0.offset - offer.offset) < 0.08 }) else { continue }
                 planes[axis].append(Plane(offset: offer.offset, area: 0, seen: [[], []]))
                 added += 1
             }
             planes[axis].sort { $0.offset < $1.offset }
+        }
+    }
+
+    private struct Gap { var lowU: Int; var highU: Int; var lowV: Int; var highV: Int }
+
+    /// Box-shaped places in the middle of a face where nothing of it was seen.
+    private static func gaps(in seen: Set<Int>) -> [Gap] {
+        let us = seen.map { $0 / 10_000 - 5000 }, vs = seen.map { $0 % 10_000 - 5000 }
+        guard let u0 = us.min(), let u1 = us.max(), let v0 = vs.min(), let v1 = vs.max() else { return [] }
+        var empty = Set<Int>()
+        for u in u0...u1 { for v in v0...v1 {
+            let key = (u + 5000) * 10_000 + v + 5000
+            if !seen.contains(key) { empty.insert(key) }
+        } }
+        // Single missed spots would join separate gaps; only spots inside a gap count.
+        let solid = empty.filter { key in [key - 10_000, key + 10_000, key - 1, key + 1].allSatisfy { empty.contains($0) } }
+        return pieces(solid).compactMap { piece in
+            let a = piece.map { $0 / 10_000 - 5000 }, b = piece.map { $0 % 10_000 - 5000 }
+            guard let a0 = a.min(), let a1 = a.max(), let b0 = b.min(), let b1 = b.max() else { return nil }
+            let gap = Gap(lowU: a0 - 1, highU: a1 + 1, lowV: b0 - 1, highV: b1 + 1)
+            let wide = Float(a1 - a0 + 3) * cover, tall = Float(b1 - b0 + 3) * cover
+            guard wide > 0.25, tall > 0.25, Float(piece.count) > 0.7 * Float((a1 - a0 + 1) * (b1 - b0 + 1)) else { return nil }
+            return gap
         }
     }
 
@@ -403,24 +446,85 @@ struct SpaceBuilder {
         return Float(hits) / Float(nu * nv)
     }
 
-    /// Keeps the space the person walked through; what shows through a window is dropped.
+    /// An opening that shows what lies beyond, though nobody went through it.
+    private struct Barrier { var low: SIMD2<Float>; var high: SIMD2<Float> }
+
+    /// Openings by axis and plane. A niche is no barrier: its back wall can be seen.
+    private func barriers() -> [[Int: [Barrier]]] {
+        let path = cloud.path.map { Self.rotate($0, by: -turn) }
+        var result: [[Int: [Barrier]]] = [[:], [:], [:]]
+        for axis in [0, 2] {
+            let u = (axis + 1) % 3, v = (axis + 2) % 3
+            for (number, plane) in planes[axis].enumerated() {
+                for side in 0..<2 where plane.seen[side].count > 150 {
+                    let way: Float = side == 1 ? -1 : 1
+                    for gap in Self.gaps(in: plane.seen[side]) {
+                        let low = SIMD2(Float(gap.lowU), Float(gap.lowV)) * Self.cover, high = SIMD2(Float(gap.highU + 1), Float(gap.highV + 1)) * Self.cover
+                        var air = 0, all = 0, backs = 0, front = 0
+                        let near = planes[axis].filter { ($0.offset - plane.offset) * way > 0.06 && ($0.offset - plane.offset) * way < 1.2 }
+                        for a in 1..<8 { for b in 1..<8 {
+                            let place = low + (high - low) * SIMD2(Float(a) / 8, Float(b) / 8)
+                            var point = SIMD3<Float>(repeating: 0)
+                            point[u] = place.x
+                            point[v] = place.y
+                            all += 1
+                            let isOpen = [Float(0.45), 0.6, 0.75].contains { far in
+                                point[axis] = plane.offset + way * far
+                                return cloud.isAir(Self.rotate(point, by: turn))
+                            }
+                            if isOpen { air += 1 }
+                            // The end of a beam hides the wall too, but there is no air before it.
+                            point[axis] = plane.offset - way * 0.1
+                            if cloud.isAir(Self.rotate(point, by: turn)) { front += 1 }
+                            let key = sideKey(point, axis)
+                            if near.contains(where: { $0.seen[side].contains(key) }) { backs += 1 }
+                        } }
+                        guard air * 3 > all, backs * 2 < all, front * 2 > all else { continue }
+                        let isWalked = zip(path, path.dropFirst()).contains { one, two in
+                            guard (one[axis] - plane.offset) * (two[axis] - plane.offset) <= 0, one[axis] != two[axis] else { return false }
+                            let place = one + (two - one) * ((plane.offset - one[axis]) / (two[axis] - one[axis]))
+                            return place[u] > low.x - 0.1 && place[u] < high.x + 0.1 && place[v] > low.y - 0.1 && place[v] < high.y + 0.1
+                        }
+                        // In the grid every plane has moved up by one place.
+                        if !isWalked { result[axis][number + 1, default: []].append(Barrier(low: low, high: high)) }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /// Keeps the space the person walked through. What shows through a window or an open door
+    /// is not measured well enough to draw; the opening itself stays, as an opening.
     private func keepVisited(_ cells: inout [SpaceModel.Cell], _ grid: [[Float]]) {
-        let nx = grid[0].count - 1, ny = grid[1].count - 1, nz = grid[2].count - 1
-        func place(_ value: Float, _ list: [Float]) -> Int { (list.lastIndex { $0 <= value } ?? -1) }
-        var queue: [(Int, Int, Int)] = [], reached = Set<Int>()
-        func visit(_ i: Int, _ j: Int, _ k: Int) {
-            guard (0..<nx).contains(i), (0..<ny).contains(j), (0..<nz).contains(k) else { return }
-            let index = (i * ny + j) * nz + k
-            if cells[index] == .air, reached.insert(index).inserted { queue.append((i, j, k)) }
+        let limits = grid.map { $0.count - 1 }, ny = limits[1], nz = limits[2]
+        let closed = barriers()
+        func place(_ value: Float, _ list: [Float]) -> Int { list.lastIndex { $0 <= value } ?? -1 }
+        var queue: [[Int]] = [], reached = Set<Int>()
+        func visit(_ cell: [Int]) {
+            guard (0..<3).allSatisfy({ cell[$0] >= 0 && cell[$0] < limits[$0] }) else { return }
+            let index = (cell[0] * ny + cell[1]) * nz + cell[2]
+            if cells[index] == .air, reached.insert(index).inserted { queue.append(cell) }
         }
         for eye in cloud.path {
             let p = Self.rotate(eye, by: -turn)
-            visit(place(p.x, grid[0]), place(p.y, grid[1]), place(p.z, grid[2]))
+            visit([place(p.x, grid[0]), place(p.y, grid[1]), place(p.z, grid[2])])
         }
-        while let (i, j, k) = queue.popLast() {
-            visit(i - 1, j, k); visit(i + 1, j, k)
-            visit(i, j - 1, k); visit(i, j + 1, k)
-            visit(i, j, k - 1); visit(i, j, k + 1)
+        while let cell = queue.popLast() {
+            for axis in 0..<3 {
+                let u = (axis + 1) % 3, v = (axis + 2) % 3
+                let middle = SIMD2((grid[u][cell[u]] + grid[u][cell[u] + 1]) / 2, (grid[v][cell[v]] + grid[v][cell[v] + 1]) / 2)
+                for step in [-1, 1] {
+                    let plane = step < 0 ? cell[axis] : cell[axis] + 1
+                    let isClosed = closed[axis][plane]?.contains { gap in
+                        middle.x > gap.low.x && middle.x < gap.high.x && middle.y > gap.low.y && middle.y < gap.high.y
+                    } ?? false
+                    guard !isClosed else { continue }
+                    var next = cell
+                    next[axis] += step
+                    visit(next)
+                }
+            }
         }
         for index in cells.indices where cells[index] == .air && !reached.contains(index) { cells[index] = .solid }
     }
@@ -473,6 +577,113 @@ struct SpaceBuilder {
             guard proven < 0.2 * exposed else { continue }
             for place in region { for j in (bottoms[place] ?? 0)...ceiling { cells[index(place / nz, j, place % nz)] = .air } }
         }
+    }
+
+    /// Openings nobody went through, as doors and windows for the drawing. The seen part of a
+    /// wall stops about three centimetres before every edge.
+    private func holes() -> [SpaceModel.Hole] {
+        let closed = barriers()
+        var result: [SpaceModel.Hole] = []
+        for axis in [0, 2] {
+            for (number, gaps) in closed[axis] {
+                let plane = Double(planes[axis][number - 1].offset)
+                for gap in gaps {
+                    let exact = trueEdges(gap, axis: axis, plane: planes[axis][number - 1])
+                    let low = SIMD2(Double(exact.low.x), Double(exact.low.y)), high = SIMD2(Double(exact.high.x), Double(exact.high.y))
+                    // On an x wall the first side is the height and the second runs along; on a z wall the reverse.
+                    result.append(axis == 0
+                        ? SpaceModel.Hole(axis: .x, plane: plane, from: low.y, to: high.y, bottom: low.x, top: high.x)
+                        : SpaceModel.Hole(axis: .z, plane: plane, from: low.x, to: high.x, bottom: low.y, top: high.y))
+                }
+            }
+        }
+        return result
+    }
+
+    /// The wall was last seen a little outside an edge, and light went through a little
+    /// inside it. The edge lies halfway.
+    private func trueEdges(_ gap: Barrier, axis: Int, plane: Plane) -> Barrier {
+        let u = (axis + 1) % 3, v = (axis + 2) % 3, step: Float = 0.02
+        let way: Float = plane.seen[1].count > plane.seen[0].count ? -1 : 1
+        func isOpen(_ a: Float, _ b: Float) -> Bool {
+            var point = SIMD3<Float>(repeating: 0)
+            point[u] = a
+            point[v] = b
+            return [Float(0.05), 0.09].contains { far in
+                point[axis] = plane.offset + way * far
+                return cloud.isAir(Self.rotate(point, by: turn))
+            }
+        }
+        /// Share of a line across the opening, parallel to one of its edges, that is open.
+        func share(_ value: Float, alongV: Bool) -> Float {
+            let from = alongV ? gap.low.y : gap.low.x, size = alongV ? gap.high.y - gap.low.y : gap.high.x - gap.low.x
+            var open = 0
+            for part in 2..<9 {
+                let other = from + size * Float(part) / 10
+                if alongV ? isOpen(value, other) : isOpen(other, value) { open += 1 }
+            }
+            return Float(open) / 7
+        }
+        func edge(_ start: Float, _ direction: Float, alongV: Bool) -> Float {
+            for count in 0..<12 {
+                let place = start + direction * step * Float(count)
+                if share(place, alongV: alongV) >= 0.5 { return (start + place) / 2 }
+            }
+            return start + direction * 0.03
+        }
+        return Barrier(low: SIMD2(edge(gap.low.x, 1, alongV: true), edge(gap.low.y, 1, alongV: false)),
+                       high: SIMD2(edge(gap.high.x, -1, alongV: true), edge(gap.high.y, -1, alongV: false)))
+    }
+
+    /// Things on the floor, like things under the ceiling, must have been seen to exist.
+    private func dropUnprovenLow(_ cells: inout [SpaceModel.Cell], _ grid: [[Float]]) {
+        let limits = grid.map { $0.count - 1 }, ny = limits[1], nz = limits[2]
+        func index(_ cell: [Int]) -> Int { (cell[0] * ny + cell[1]) * nz + cell[2] }
+        var visited = Set<Int>()
+        for i in 0..<limits[0] { for j in 0..<ny { for k in 0..<nz {
+            guard cells[index([i, j, k])] == .low, visited.insert(index([i, j, k])).inserted else { continue }
+            var region = [[i, j, k]], queue = region
+            var exposed: Float = 0, proven: Float = 0
+            while let cell = queue.popLast() {
+                for axis in 0..<3 {
+                    let u = (axis + 1) % 3, v = (axis + 2) % 3
+                    for step in [-1, 1] {
+                        var next = cell
+                        next[axis] += step
+                        guard next[axis] >= 0, next[axis] < limits[axis] else { continue }
+                        if cells[index(next)] == .low {
+                            if visited.insert(index(next)).inserted {
+                                region.append(next)
+                                queue.append(next)
+                            }
+                        } else if cells[index(next)] == .air {
+                            let plane = step < 0 ? cell[axis] : cell[axis] + 1
+                            guard plane >= 1, plane - 1 < planes[axis].count else { continue }
+                            let from = SIMD2(grid[u][cell[u]], grid[v][cell[v]]), to = SIMD2(grid[u][cell[u] + 1], grid[v][cell[v] + 1])
+                            let area = (to.x - from.x) * (to.y - from.y)
+                            exposed += area
+                            proven += area * seenShare(planes[axis][plane - 1].seen[step < 0 ? 0 : 1], from, to)
+                        }
+                    }
+                }
+            }
+            if proven < 0.2 * exposed { for cell in region { cells[index(cell)] = .air } }
+        } } }
+    }
+
+    private static func pieces(_ cells: Set<Int>) -> [[Int]] {
+        var left = cells, result: [[Int]] = []
+        while let start = left.popFirst() {
+            var piece = [start], queue = [start]
+            while let here = queue.popLast() {
+                for next in [here - 10_000, here + 10_000, here - 1, here + 1] where left.remove(next) != nil {
+                    piece.append(next)
+                    queue.append(next)
+                }
+            }
+            result.append(piece)
+        }
+        return result
     }
 
     /// Solid boxes with air above them, down to the floor, are furniture or low parts.
