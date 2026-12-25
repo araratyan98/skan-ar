@@ -8,6 +8,7 @@ struct RoomScanScreen: View {
 }
 #else
 import RoomPlan
+import simd
 
 /// Walk around the room; walls, doors, windows and furniture are measured automatically.
 struct RoomScanScreen: View {

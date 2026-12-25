@@ -171,7 +171,7 @@ struct PlanDrawing {
             let before = (plan.corners[loop[(position + loop.count - 1) % loop.count]] - here).unit
             let after = (plan.corners[loop[(position + 1) % loop.count]] - here).unit
             var inside = (before + after).unit
-            if angle > 180 { inside = inside * -1 }
+            if angle > 180 { inside = PlanPoint(x: -inside.x, y: -inside.y) }
             let square = abs(angle - 90) < 0.05 || abs(angle - 270) < 0.05
             let text = square ? String(format: "%.0f°", angle) : String(format: "%.1f°", angle)
             put(label(text, size: 7.5, colour: square ? ink.withAlphaComponent(0.5) : .systemRed),

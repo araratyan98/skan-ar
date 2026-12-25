@@ -103,7 +103,7 @@ final class PlacedObject {
         if let texture = template.shadow {
             var material = UnlitMaterial(applyPostProcessToneMap: false)
             material.color = .init(tint: .white, texture: .init(texture))
-            material.blending = .transparent(opacity: 1)
+            material.blending = .transparent(opacity: .init(floatLiteral: 1))
             let side = footprint * ObjectTemplate.shadowSpread
             let shade = ModelEntity(mesh: .generatePlane(width: side, depth: side), materials: [material])
             shade.position.y = 0.001
