@@ -39,6 +39,19 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/SkanAR.app Payload/
           zip -qry SkanAR.ipa Payload
+      - name: Check package
+        run: |
+          app=Payload/SkanAR.app
+          for key in CFBundleIdentifier CFBundleVersion MinimumOSVersion NSCameraUsageDescription; do
+            echo "$key = $(plutil -extract $key raw $app/Info.plist)"
+          done
+          lipo -archs $app/SkanAR | grep -qw arm64
+          test -f $app/Assets.car
+          ls $app
+      - name: Test storage layer
+        run: |
+          swiftc SkanAR/Core/ScanLibrary.swift Tests/main.swift -o "$RUNNER_TEMP/t"
+          "$RUNNER_TEMP/t"
       - uses: actions/upload-artifact@v4
         with:
           name: SkanAR-ipa

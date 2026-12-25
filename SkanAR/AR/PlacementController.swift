@@ -1,5 +1,4 @@
 import ARKit
-import Combine
 import RealityKit
 import SwiftUI
 
@@ -66,7 +65,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
     private let world = AnchorEntity(world: SIMD3<Float>.zero)
     private var objects: [PlacedObject] = []
     private var templates: [UUID: ModelEntity] = [:]
-    private var loads: [UUID: AnyCancellable] = [:]
+    private var loading: Set<UUID> = []
     private var dragOffset = CGPoint.zero
     private var noticeTask: Task<Void, Never>?
 
@@ -187,19 +186,20 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
     private func withTemplate(for item: ScanItem, use: @escaping (ModelEntity) -> Void) {
         if let ready = templates[item.id] { return use(ready) }
         // Taps while the model is still loading would place it several times.
-        guard loads[item.id] == nil else { return }
+        guard loading.insert(item.id).inserted else { return }
         show("Մոդելը բեռնվում է…")
-        loads[item.id] = Entity.loadModelAsync(contentsOf: library.modelURL(item.id))
-            .sink { [weak self] completion in
-                self?.loads[item.id] = nil
-                if case .failure(let error) = completion {
-                    self?.show("Մոդելը չբացվեց. \(error.localizedDescription)")
-                }
-            } receiveValue: { [weak self] model in
-                self?.templates[item.id] = model
-                self?.notice = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.loading.remove(item.id) }
+            do {
+                let model = try await ModelEntity(contentsOf: self.library.modelURL(item.id))
+                self.templates[item.id] = model
+                self.notice = nil
                 use(model)
+            } catch {
+                self.show("Մոդելը չբացվեց. \(error.localizedDescription)")
             }
+        }
     }
 
     private func setScale(_ value: Float) {
