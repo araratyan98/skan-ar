@@ -192,6 +192,18 @@ let otherWay = Rays.wall(origin: SIMD3(1, 1.5, 1), direction: SIMD3(0.6, 0.16, 0
 check(abs(otherWay.along + wallHit.along - 4) < 0.001, "wall direction does not matter")
 check(Rays.wall(origin: SIMD3(1, 1.5, 1), direction: SIMD3(0, 0, -1), from: SIMD3(0, 0, 3), to: SIMD3(4, 0, 3)) == nil, "a wall behind is not hit")
 
+func volume(_ mesh: TriangleMesh) -> Double {
+    mesh.triangles.reduce(0) { sum, t in
+        let a = mesh.points[Int(t.x)], b = mesh.points[Int(t.y)], c = mesh.points[Int(t.z)]
+        let n = SIMD3(b.y * c.z - b.z * c.y, b.z * c.x - b.x * c.z, b.x * c.y - b.y * c.x)
+        return sum + Double((a * n).sum()) / 6
+    }
+}
+for plan in [exact, reversed, ell, crooked, straight, bay, room] {
+    let slab = plan.floorSlab(thickness: 0.05, middle: p(1, 1))
+    check(near(volume(slab), plan.area! * 0.05, 0.0005), "floor of \(plan.corners.count) corners is whole and faces outwards")
+}
+
 // MARK: Looking around with the fingers
 var orbit = OrbitCamera(radius: 0.1, yaw: 0.5, pitch: 0.3)
 func dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { (a * b).sum() }

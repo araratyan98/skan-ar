@@ -80,20 +80,11 @@ enum PlanScene {
     }
 
     private static func addFloor(_ plan: FloorPlan, middle: PlanPoint, to scene: SCNScene) {
-        guard let loop = plan.loop else { return }
-        let path = UIBezierPath()
-        for (index, corner) in loop.enumerated() {
-            let point = plan.corners[corner] - middle
-            // The shape is drawn upright and then laid down, hence the minus.
-            let place = CGPoint(x: point.x, y: -point.y)
-            if index == 0 { path.move(to: place) } else { path.addLine(to: place) }
-        }
-        path.close()
-        let shape = SCNShape(path: path, extrusionDepth: 0.05)
+        guard plan.loop != nil else { return }
+        let shape = SceneMesh.make(plan.floorSlab(thickness: 0.05, middle: middle))
         shape.materials = [paint(UIColor(red: 0.78, green: 0.62, blue: 0.45, alpha: 1))]
-        let node = SCNNode(geometry: SceneMesh.plain(shape))
-        node.eulerAngles.x = -.pi / 2
-        node.position.y = -0.026
+        let node = SCNNode(geometry: shape)
+        node.position.y = -0.001
         scene.rootNode.addChildNode(node)
     }
 }

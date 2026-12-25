@@ -143,7 +143,11 @@ struct PlanDrawing {
             let (a, b) = plan.ends(wall)
             let along = (b - a).unit, out = plan.outward(wall)
             // Inside the room; for a door, just past its swing.
-            let depth = opening.kind == .door ? opening.width + Double(8 * textScale / scale) : Double(11 * textScale / scale)
+            let depth = switch opening.kind {
+            case .door: opening.width + Double(8 * textScale / scale)
+            case .window: Double(11 * textScale / scale)
+            case .passage: Double(30 * textScale / scale)
+            }
             let place = a + along * (opening.offset + opening.width / 2) - out * depth
             var angle = atan2(along.y, along.x)
             if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle < -.pi / 2 + 0.01 { angle += .pi }

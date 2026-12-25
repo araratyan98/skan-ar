@@ -16,6 +16,10 @@ enum SceneMeshTest {
         scene.rootNode.enumerateHierarchy { node, _ in node.geometry = node.geometry.map(SceneMesh.plain) }
         try check("made plain", scene)
 
+        // The floor and walls of a plan go through the same steps.
+        node.geometry = SceneMesh.make(SceneMesh.read(SCNNode(geometry: node.geometry)))
+        try check("rebuilt", scene)
+
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mesh-test.usdz")
         guard scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else { fatalError("no usdz") }
         try check("read from usdz", SCNScene(url: url))

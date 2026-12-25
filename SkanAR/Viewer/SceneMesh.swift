@@ -43,6 +43,12 @@ enum SceneMesh {
     /// scene is saved: the system writes them to files at size one, whatever their real size.
     static func plain(_ geometry: SCNGeometry) -> SCNGeometry {
         guard type(of: geometry) != SCNGeometry.self, let mesh = read(geometry) else { return geometry }
+        let result = make(mesh)
+        result.materials = geometry.materials
+        return result
+    }
+
+    static func make(_ mesh: TriangleMesh) -> SCNGeometry {
         var points: [SCNVector3] = [], normals: [SCNVector3] = []
         for triangle in mesh.triangles {
             let corners = [triangle.x, triangle.y, triangle.z].map { mesh.points[Int($0)] }
@@ -51,11 +57,9 @@ enum SceneMesh {
             points += corners.map { SCNVector3($0) }
             normals += Array(repeating: SCNVector3(simd_normalize(normal)), count: 3)
         }
-        let result = SCNGeometry(
+        return SCNGeometry(
             sources: [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals)],
             elements: [SCNGeometryElement(indices: Array(0..<Int32(points.count)), primitiveType: .triangles)])
-        result.materials = geometry.materials
-        return result
     }
 
     private static func fit(_ points: inout [SIMD3<Float>], to box: (min: SCNVector3, max: SCNVector3)) {
