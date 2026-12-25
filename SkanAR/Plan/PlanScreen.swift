@@ -269,10 +269,13 @@ private struct PlanCanvas: View {
     }
 
     private func drawing(in size: CGSize) -> PlanDrawing {
-        let area = CGRect(origin: .zero, size: size).insetBy(dx: 48, dy: 48)
+        let area = CGRect(origin: .zero, size: size).insetBy(dx: 52, dy: 52)
         let base = PlanDrawing(plan: plan, area: area)
         let shifted = area.offsetBy(dx: move.width + drag.width, dy: move.height + drag.height)
-        return PlanDrawing(plan: plan, area: shifted, scale: base.scale * zoom * pinch, selected: selected, dark: scheme == .dark)
+        var result = PlanDrawing(plan: plan, area: shifted, scale: base.scale * zoom * pinch,
+                                 selected: selected, dark: scheme == .dark)
+        result.textScale = 1.3
+        return result
     }
 }
 

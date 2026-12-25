@@ -79,6 +79,9 @@ let ell = PlanBuilder.outline(name: "L", points: [p(0, 0), p(5, 0), p(5, 2), p(2
 check(near(ell.area!, 14) && near(ell.angles[3]!, 270), "L-shaped room, inner corner 270")
 check(PlanBuilder.outline(name: "o", points: [p(0, 0), p(1, 0), p(1, 1)], closed: false, height: 2).area == nil, "open outline has no area")
 
+let label = ell.labelPoint!
+check(FloorPlan.contains(ell.corners, label) && !FloorPlan.contains(ell.corners, p(4, 3)), "area label stays inside an L-shaped room")
+
 // A crooked, turned L-shape must become exactly square.
 let wobble = [p(0.03, -0.02), p(-0.02, 0.04), p(0.04, 0.01), p(-0.03, -0.03), p(0.02, 0.03), p(-0.04, 0.02)]
 var crooked = ell

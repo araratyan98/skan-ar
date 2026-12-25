@@ -120,6 +120,43 @@ struct FloorPlan: Codable, Equatable, Identifiable {
         return result
     }
 
+    /// The spot inside the room that is farthest from walls and furniture, for the area label.
+    var labelPoint: PlanPoint? {
+        guard let loop else { return nil }
+        let shape = loop.map { corners[$0] }
+        let left = shape.map(\.x).min() ?? 0, right = shape.map(\.x).max() ?? 0
+        let top = shape.map(\.y).min() ?? 0, bottom = shape.map(\.y).max() ?? 0
+        var best: (point: PlanPoint, room: Double)?
+        for column in 1..<40 {
+            for row in 1..<40 {
+                let point = PlanPoint(x: left + (right - left) * Double(column) / 40,
+                                      y: top + (bottom - top) * Double(row) / 40)
+                guard Self.contains(shape, point) else { continue }
+                var room = Double.infinity
+                for index in shape.indices {
+                    let a = shape[index], side = shape[(index + 1) % shape.count] - a
+                    let along = min(max((point - a).dot(side.unit), 0), side.length)
+                    room = min(room, (a + side.unit * along - point).length)
+                }
+                for item in items {
+                    room = min(room, (item.center - point).length - min(item.width, item.depth) / 2)
+                }
+                if room > best?.room ?? -.infinity { best = (point, room) }
+            }
+        }
+        return best?.point
+    }
+
+    static func contains(_ shape: [PlanPoint], _ point: PlanPoint) -> Bool {
+        var inside = false
+        for index in shape.indices {
+            let a = shape[index], b = shape[(index + 1) % shape.count]
+            if (a.y > point.y) != (b.y > point.y),
+               point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+        }
+        return inside
+    }
+
     /// Unit vector that points out of the room, for wall thickness and dimension lines.
     func outward(_ wall: PlanWall) -> PlanPoint {
         let (a, b) = ends(wall)

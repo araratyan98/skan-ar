@@ -10,14 +10,16 @@ enum PlanScene {
         let middle = PlanPoint(x: bounds.midX, y: bounds.midY)
         let wallPaint = paint(UIColor(white: 0.93, alpha: 1))
 
+        let angles = plan.angles
         for wall in plan.walls {
             let (a, b) = plan.ends(wall)
             let along = (b - a).unit, out = plan.outward(wall)
             let thick = PlanDrawing.wallThickness, total = plan.length(wall)
             for piece in plan.pieces(of: wall) where piece.width > 0.001 && piece.height > 0.001 {
-                // Outer walls run past their corners, so no notch is left there.
-                let before = piece.offset < 0.001 ? thick : 0
-                let after = piece.offset + piece.width > total - 0.001 ? thick : 0
+                // Walls run past outer corners, so no notch is left there. At inner
+                // corners the walls already overlap and must not poke into the room.
+                let before = piece.offset < 0.001 && angles[wall.start] ?? 0 < 180 ? thick : 0
+                let after = piece.offset + piece.width > total - 0.001 && angles[wall.end] ?? 0 < 180 ? thick : 0
                 let width = piece.width + before + after
                 let centre = a + along * (piece.offset + (piece.width + after - before) / 2) + out * (thick / 2) - middle
                 add(box: (width, piece.height, thick), at: centre, bottom: piece.bottom,
@@ -41,7 +43,7 @@ enum PlanScene {
         camera.camera = SCNCamera()
         camera.camera?.zFar = 200
         camera.camera?.fieldOfView = 45
-        camera.position = SCNVector3(size * 0.55, size * 1.35, size * 1.15)
+        camera.position = SCNVector3(size * 0.75, size * 1.9, size * 1.6)
         camera.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(camera)
         scene.background.contents = UIColor.secondarySystemBackground

@@ -16,6 +16,7 @@ struct PreviewRoot: View {
             case "model": NavigationStack { PlanScreen(plan: Self.square, show3D: true) }
             case "pdf": PDFPicture(data: PlanFiles.pdf(Self.square))
             case "quality": QualitySheet { _ in }
+            case "empty3d": EmptyAR().ignoresSafeArea()
             case "object": ObjectPreview().ignoresSafeArea()
             default: HomeScreen()
             }
@@ -61,6 +62,12 @@ private struct PDFPicture: View {
             context.cgContext.drawPDFPage(page)
         }
     }
+}
+
+/// Tells whether a crash comes from the simulator's 3D view or from our object code.
+private struct EmptyAR: UIViewRepresentable {
+    func makeUIView(context: Context) -> ARView { ARView(frame: .zero) }
+    func updateUIView(_ view: ARView, context: Context) {}
 }
 
 /// A plain cylinder with the scan treatment, to check the shadow and the hidden edge.

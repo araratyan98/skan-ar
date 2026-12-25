@@ -14,7 +14,8 @@ struct PlanDrawing {
 
     private var ink: UIColor { dark ? .white : .black }
     private var paper: UIColor { dark ? UIColor(white: 0.07, alpha: 1) : .white }
-    private var fontSize: CGFloat { 10 }
+    /// Bigger numbers on the phone than on paper.
+    var textScale: CGFloat = 1
 
     /// Centres the plan in `area`, at the given scale or as large as fits.
     init(plan: FloorPlan, area: CGRect, scale fixed: CGFloat? = nil, selected: UUID? = nil, dark: Bool = false) {
@@ -158,8 +159,8 @@ struct PlanDrawing {
         if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle < -.pi / 2 + 0.01 { angle += .pi }
         // Two decimals of a metre; the dot marks a length that was typed in by hand.
         let text = String(format: "%.2f", plan.length(wall)) + (wall.exactLength == nil ? "" : " •")
-        put(label(text, size: fontSize, colour: colour.withAlphaComponent(1), bold: true),
-            at: page((from + to) * 0.5 + out * Double(9 / scale)), angle: CGFloat(angle))
+        put(label(text, size: 10, colour: colour.withAlphaComponent(1), bold: true),
+            at: page((from + to) * 0.5 + out * Double(9 * textScale / scale)), angle: CGFloat(angle))
     }
 
     private func drawAngles() {
@@ -175,14 +176,13 @@ struct PlanDrawing {
             let square = abs(angle - 90) < 0.05 || abs(angle - 270) < 0.05
             let text = square ? String(format: "%.0f°", angle) : String(format: "%.1f°", angle)
             put(label(text, size: 7.5, colour: square ? ink.withAlphaComponent(0.5) : .systemRed),
-                at: page(here + inside * Double(20 / scale)), angle: 0)
+                at: page(here + inside * Double(20 * textScale / scale)), angle: 0)
         }
     }
 
     private func drawArea(_ area: Double) {
-        guard let loop = plan.loop else { return }
-        let sum = loop.reduce(PlanPoint(x: 0, y: 0)) { $0 + plan.corners[$1] }
-        let middle = page(sum * (1 / Double(loop.count)))
+        guard let place = plan.labelPoint else { return }
+        let middle = page(place)
         let text = label(String(format: "%.2f մ²", area), size: 15, colour: ink, bold: true)
         let size = text.size()
         paper.withAlphaComponent(0.8).setFill()
@@ -212,7 +212,7 @@ struct PlanDrawing {
 
     private func label(_ text: String, size: CGFloat, colour: UIColor, bold: Bool = false) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular),
+            .font: UIFont.monospacedDigitSystemFont(ofSize: size * textScale, weight: bold ? .semibold : .regular),
             .foregroundColor: colour
         ])
     }
