@@ -17,6 +17,8 @@ enum PlanDXF {
             for index in moved.items.indices { moved.items[index].center = moved.items[index].center + shift }
             moved.overheads = plan.overheads?.map { $0.moved(by: shift) }
             moved.columns = plan.columns?.map { $0.moved(by: shift) }
+            moved.recesses = plan.recesses?.map { PlanRecess(isNiche: $0.isNiche, shape: $0.shape.map { $0 + shift }, bottom: $0.bottom, top: $0.top) }
+            moved.rooms = plan.rooms?.map { PlanRoom(number: $0.number, area: $0.area, height: $0.height, place: $0.place + shift) }
             moved.details = plan.details?.map { PlanLine(from: $0.from + shift, to: $0.to + shift) }
             draw(moved, &out)
             if !title.isEmpty { label(&out, title, at: PlanPoint(x: right, y: bottom + 1), angle: 0, size: 180) }
@@ -58,11 +60,11 @@ enum PlanDXF {
                    "0", "LTYPE", "2", "CONTINUOUS", "70", "0", "3", "Solid", "72", "65", "73", "0", "40", "0",
                    "0", "LTYPE", "2", "DASHED", "70", "0", "3", "Dashed", "72", "65", "73", "2", "40", "150",
                    "49", "100", "49", "-50", "0", "ENDTAB",
-                   "0", "TABLE", "2", "LAYER", "70", "10"]
+                   "0", "TABLE", "2", "LAYER", "70", "11"]
         for (layer, colour, line) in [
             ("WALLS", 7, "CONTINUOUS"), ("DOORS", 3, "CONTINUOUS"), ("WINDOWS", 5, "CONTINUOUS"),
             ("DIMENSIONS", 1, "CONTINUOUS"), ("FURNITURE", 8, "CONTINUOUS"), ("BEAMS", 6, "DASHED"),
-            ("COLUMNS", 2, "CONTINUOUS"), ("FLOOR", 9, "CONTINUOUS"), ("CEILING", 4, "CONTINUOUS"), ("BEHIND", 8, "CONTINUOUS")] {
+            ("COLUMNS", 2, "CONTINUOUS"), ("FLOOR", 9, "CONTINUOUS"), ("CEILING", 4, "CONTINUOUS"), ("BEHIND", 8, "CONTINUOUS"), ("NICHES", 4, "DASHED")] {
             out += ["0", "LAYER", "2", layer, "70", "0", "62", "\(colour)", "6", line]
         }
         return out + ["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
@@ -90,6 +92,14 @@ enum PlanDXF {
             frame(&out, "FURNITURE", shape)
         }
         for detail in plan.details ?? [] { line(&out, "BEHIND", detail.from, detail.to) }
+        for recess in plan.recesses ?? [] {
+            frame(&out, "NICHES", recess.shape)
+            let size = String(format: "%.0fx%.0f h=%.0f-%.0f", recess.width * 1000, recess.depth * 1000, recess.bottom * 1000, recess.top * 1000)
+            label(&out, size, at: recess.middle, angle: 0, size: 80)
+        }
+        for room in plan.rooms ?? [] where (plan.rooms?.count ?? 0) > 1 {
+            label(&out, String(format: "%d: %.2f m2", room.number, room.area), at: room.place, angle: 0, size: 160)
+        }
         for column in plan.columns ?? [] { frame(&out, "COLUMNS", column.corners) }
         for beam in plan.overheads ?? [] {
             frame(&out, "BEAMS", beam.corners)

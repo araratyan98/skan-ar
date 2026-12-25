@@ -9,6 +9,31 @@ final class ScanStore: ObservableObject {
     @Published private(set) var pending: [PendingScan] = []
     @Published var errorText: String?
 
+    @Published private(set) var calibration = DepthCalibration.stored
+
+    /// Pairs of what the phone measured and what a laser or tape said.
+    func learn(_ checks: [(measured: Double, real: Double)], with applied: DepthCalibration.Applied?) {
+        guard let applied, !checks.isEmpty else { return }
+        for check in checks { _ = calibration.add(measured: check.measured, real: check.real, with: applied) }
+        calibration.store()
+    }
+
+    func setCalibration(on: Bool) {
+        calibration.isOn = on
+        calibration.store()
+    }
+
+    func forgetCalibration() {
+        calibration.clear()
+        calibration.store()
+    }
+
+    var calibrationText: String? {
+        guard let error = calibration.usualError else { return nil }
+        let before = String(format: "Հեռախոսը միջինը %.1f սմ էր տարբերվում", error.before * 100)
+        return calibration.checks.count < 2 ? before : before + "։ Հաջորդ չափումները կճշտվեն"
+    }
+
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         library = ScanLibrary(root: documents)
@@ -55,4 +80,14 @@ final class ScanStore: ObservableObject {
         do { try work() } catch { errorText = error.localizedDescription }
         reload()
     }
+}
+
+extension DepthCalibration {
+    private static let key = "depthCalibration"
+
+    static var stored: DepthCalibration {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(DepthCalibration.self, from: $0) } ?? DepthCalibration()
+    }
+
+    func store() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
 }

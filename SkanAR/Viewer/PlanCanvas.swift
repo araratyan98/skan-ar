@@ -10,6 +10,8 @@ struct PlanCanvas: UIViewRepresentable {
     var showsArea = true
     var weak: Set<UUID> = []
     var cuts: [PlanDrawing.CutMark] = []
+    var showsDiagonals = false
+    var wallNumbers = false
     let onTap: (UUID) -> Void
 
     func makeUIView(context: Context) -> PlanSheetView { PlanSheetView(frame: .zero) }
@@ -22,6 +24,8 @@ struct PlanCanvas: UIViewRepresentable {
         view.showsArea = showsArea
         view.weak = weak
         view.cuts = cuts
+        view.showsDiagonals = showsDiagonals || wallNumbers
+        view.wallNumbers = wallNumbers
         view.onTap = onTap
         view.setNeedsDisplay()
     }
@@ -35,6 +39,8 @@ final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
     var showsArea = true
     var weak: Set<UUID> = []
     var cuts: [PlanDrawing.CutMark] = []
+    var showsDiagonals = false
+    var wallNumbers = false
     var onTap: ((UUID) -> Void)?
     private var position = SheetPosition()
 
@@ -74,6 +80,8 @@ final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
         result.showsArea = showsArea
         result.weak = weak
         result.cuts = cuts
+        result.showsDiagonals = showsDiagonals
+        result.wallNumbers = wallNumbers
         return result
     }
 

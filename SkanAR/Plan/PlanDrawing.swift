@@ -19,6 +19,9 @@ struct PlanDrawing {
     var weak: Set<UUID> = []
     /// Where the upright cuts go, drawn over the plan.
     var cuts: [CutMark] = []
+    var showsDiagonals = false
+    /// Wall numbers instead of lengths, for going through them one by one.
+    var wallNumbers = false
     /// Words on the drawing, such as floor and ceiling on a cut.
     var captions: [(text: String, place: PlanPoint)] = []
 
@@ -68,16 +71,20 @@ struct PlanDrawing {
     }
 
     func draw() {
+        plan.recesses?.filter(\.isNiche).forEach(drawRecess)
+        drawWalls()
         plan.items.forEach(drawItem)
+        plan.recesses?.filter { !$0.isNiche }.forEach(drawRecess)
         plan.overheads?.forEach(drawOverhead)
         plan.columns?.forEach(drawColumn)
-        drawWalls()
         drawDots()
+        if showsDiagonals { drawDiagonals() }
         drawWeakWalls()
         drawDetails()
         plan.openings.forEach(drawOpening)
         drawMarks()
         cuts.forEach { drawCut($0) }
+        recessMarks().forEach { put($0.text, at: $0.place, angle: $0.angle) }
         arranged().forEach(drawDimension)
         for (text, place) in captions {
             let words = label(text, size: 8, colour: ink.withAlphaComponent(0.6)), size = words.size(), spot = page(place)
@@ -101,6 +108,12 @@ struct PlanDrawing {
         ink.withAlphaComponent(0.75).setStroke()
         path.stroke()
         let long = CGFloat(max(beam.width, beam.depth)) * scale
+        // Over a doorway the clear size of the opening is what counts.
+        if beam.isPassage == true {
+            let text = label(String(format: "%.2f×%.2f", max(beam.width, beam.depth), beam.bottom), size: 7.5, colour: Self.colour(of: .door, dark: dark), bold: true)
+            put(text, at: page(beam.middle), angle: beam.width >= beam.depth ? 0 : -.pi / 2)
+            return
+        }
         let size = String(format: "Հեծան %.0f×%.0f, h %.2f", beam.across * 100, beam.drop * 100, beam.bottom)
         let short = String(format: "%.0f×%.0f", beam.across * 100, beam.drop * 100), height = String(format: "h %.2f", beam.bottom)
         // The fullest wording that fits along the beam.
@@ -164,6 +177,56 @@ struct PlanDrawing {
         drawCut(cut, reach: 6)
     }
 
+    /// Niches and ledges that do not reach from floor to ceiling: thin outline and a mark.
+    private func drawRecess(_ recess: PlanRecess) {
+        let path = polygon(recess.shape), colour = Self.recessColour(dark: dark)
+        colour.withAlphaComponent(0.14).setFill()
+        path.fill()
+        path.lineWidth = 0.9
+        path.setLineDash([3, 2], count: 2, phase: 0)
+        colour.setStroke()
+        path.stroke()
+    }
+
+    static func recessColour(dark: Bool) -> UIColor {
+        dark ? UIColor(red: 0.4, green: 0.85, blue: 0.8, alpha: 1) : UIColor(red: 0, green: 0.45, blue: 0.43, alpha: 1)
+    }
+
+    /// The mark of a niche stands in the room before it, the mark of a ledge beside it.
+    private func recessMarks() -> [(text: NSAttributedString, place: CGPoint, angle: CGFloat)] {
+        guard let loop = plan.loop else { return [] }
+        let shape = loop.map { plan.corners[$0] }
+        return plan.recessMarks.map { mark, recess in
+            let along: PlanPoint = (recess.shape[1] - recess.shape[0]).unit
+            var into = PlanPoint(x: -along.y, y: along.x)
+            if !FloorPlan.contains(shape, recess.middle + into * (recess.depth / 2 + 0.15)) { into = into * -1 }
+            let text = label(String(format: "%@ %.0f×%.0f", mark, recess.width * 100, recess.depth * 100), size: 8, colour: Self.recessColour(dark: dark), bold: true)
+            let spot = page(recess.middle + into * (recess.depth / 2 + Double(8 * textScale / scale)))
+            var angle = atan2(along.y, along.x)
+            if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle < -.pi / 2 + 0.01 { angle += .pi }
+            return (text, spot, CGFloat(angle))
+        }
+    }
+
+    private func drawDiagonals() {
+        for diagonal in plan.diagonals {
+            let a = plan.corners[diagonal.from], b = plan.corners[diagonal.to]
+            let path = UIBezierPath()
+            path.move(to: page(a))
+            path.addLine(to: page(b))
+            path.setLineDash([2, 4], count: 2, phase: 0)
+            path.lineWidth = 0.7
+            UIColor.systemPurple.setStroke()
+            path.stroke()
+            // A third of the way along, where crossing diagonals leave each other room.
+            let text = label(String(format: "%.2f", diagonal.length), size: 8, colour: .systemPurple, bold: true), size = text.size()
+            let spot = page(a + (b - a) * 0.3)
+            paper.setFill()
+            UIRectFill(CGRect(x: spot.x - size.width / 2 - 2, y: spot.y - size.height / 2, width: size.width + 4, height: size.height))
+            put(text, at: spot, angle: 0)
+        }
+    }
+
     private func drawColumn(_ column: PlanOverhead) {
         ink.setFill()
         polygon(column.corners).fill()
@@ -179,11 +242,19 @@ struct PlanDrawing {
     }
 
     private func drawWalls() {
-        if let outer = plan.outerOutline(thickness: Self.wallThickness), let loop = plan.loop {
-            let path = polygon(outer)
-            path.append(polygon(loop.map { plan.corners[$0] }))
-            path.usesEvenOddFillRule = true
-            ink.setFill()
+        if let loop = plan.loop {
+            // A broad line along the outline with the room cut out of it leaves the walls,
+            // also where a thin wall has rooms on both of its sides.
+            let path = polygon(loop.map { plan.corners[$0] })
+            path.lineWidth = CGFloat(Self.wallThickness) * scale * 2
+            path.lineJoinStyle = .miter
+            ink.setStroke()
+            path.stroke()
+            plan.recesses?.filter(\.isNiche).forEach { recess in
+                paper.setFill()
+                polygon(recess.shape).fill()
+            }
+            paper.setFill()
             path.fill()
         } else {
             for wall in plan.walls { stroke(wall, colour: ink) }
@@ -305,6 +376,11 @@ struct PlanDrawing {
             let spot = page(place)
             taken.append(CGRect(x: spot.x - 45 * textScale, y: spot.y - 12 * textScale, width: 90 * textScale, height: 24 * textScale))
         }
+        for mark in recessMarks() {
+            let size = mark.text.size(), isFlat = abs(cos(mark.angle)) > 0.7
+            let width = isFlat ? size.width : size.height, height = isFlat ? size.height : size.width
+            taken.append(CGRect(x: mark.place.x - width / 2, y: mark.place.y - height / 2, width: width, height: height))
+        }
         for beam in plan.overheads ?? [] {
             let middle = page(beam.middle), long: CGFloat = 46 * textScale, thin: CGFloat = 6 * textScale
             let flat = beam.width >= beam.depth
@@ -374,6 +450,7 @@ struct PlanDrawing {
         var number = String(format: "%.2f", plan.length(wall))
         if weak.contains(wall.id) { number = "≈" + number }
         if wall.exactLength != nil { number += " •" }
+        if wallNumbers, let index = plan.index(of: wall.id) { number = "\(index + 1)" }
         let colour = wall.id == selected ? UIColor.systemOrange : ink
         let text = label(number, size: 10, colour: colour, bold: true), size = text.size()
         var angle = atan2(b.y - a.y, b.x - a.x)
@@ -422,6 +499,13 @@ struct PlanDrawing {
     }
 
     private func drawArea(_ area: Double) {
+        if let rooms = plan.rooms, rooms.count > 1 {
+            for room in rooms {
+                put(label("Սենյակ \(room.number)", size: 9, colour: ink.withAlphaComponent(0.65)), at: CGPoint(x: page(room.place).x, y: page(room.place).y - 9 * textScale), angle: 0)
+                put(label(String(format: "%.2f մ²", room.area), size: 12, colour: ink, bold: true), at: CGPoint(x: page(room.place).x, y: page(room.place).y + 5 * textScale), angle: 0)
+            }
+            return
+        }
         guard let place = plan.labelPoint else { return }
         let middle = page(place)
         let text = label(String(format: "%.2f մ²", area), size: 15, colour: ink, bold: true)
@@ -480,7 +564,7 @@ enum PlanFiles {
         var facts = [("Պարագիծ", String(format: "%.2f մ", plan.perimeter)), ("Բարձրություն", String(format: "%.2f մ", plan.height))]
         if let area = plan.area { facts.insert(("Մակերես", String(format: "%.2f մ²", area)), at: 0) }
         let picture = SceneSnapshot.image(PlanScene.make(plan), yaw: 0.45, pitch: 0.85)
-        return pdf([Sheet(plan: plan)], cover: Cover(name: plan.name, date: plan.createdAt, picture: picture, facts: facts))
+        return pdf([Sheet(plan: plan, note: "Սենյակը վերևից։ Թվերը պատերի երկարությունն են՝ մետրով, մանուշակագույն կետագծերը՝ անկյունագծերը, ստուգելու համար։", showsDiagonals: true)], cover: Cover(name: plan.name, date: plan.createdAt, picture: picture, facts: facts))
     }
 
     struct Sheet {
@@ -491,6 +575,7 @@ enum PlanFiles {
         /// Upright cuts have no floor area.
         var isSection = false
         var weak: Set<UUID> = []
+        var showsDiagonals = false
         var cuts: [PlanDrawing.CutMark] = []
         /// Small plan in the corner of a cut, showing where it was made.
         var key: (plan: FloorPlan, cut: PlanDrawing.CutMark)?
@@ -554,6 +639,7 @@ enum PlanFiles {
         drawing.showsArea = !sheet.isSection
         drawing.weak = sheet.weak
         drawing.cuts = sheet.cuts
+        drawing.showsDiagonals = sheet.showsDiagonals
         if sheet.isSection { drawing.captions = levels(plan) }
         drawing.draw()
         write(sheet.title, at: CGPoint(x: 40, y: 30), size: 18, weight: .bold)
@@ -594,7 +680,16 @@ enum PlanFiles {
             return ("\(mark)  \(name) \(PlanDrawing.size(opening)) մ\(sill)", PlanDrawing.colour(of: opening.kind, dark: false))
         }
         var beams: [(String, UIColor)] = []
-        let lines = (plan.overheads ?? []).map { beam in
+        for room in plan.rooms ?? [] where (plan.rooms?.count ?? 0) > 1 {
+            beams.append((String(format: "Սենյակ %d՝ %.2f մ², բարձրությունը %.2f մ", room.number, room.area, room.height), .black))
+        }
+        for (mark, recess) in plan.recessMarks {
+            beams.append((mark + "  " + recess.label + " մ", PlanDrawing.recessColour(dark: false)))
+        }
+        if let heights = plan.cornerHeights, let low = heights.min(), let high = heights.max(), high - low > 0.008 {
+            beams.append((String(format: "Բարձրությունը անկյուններում՝ %.2f–%.2f մ", low, high), .darkGray))
+        }
+        let lines = (plan.overheads ?? []).filter { $0.isPassage != true }.map { beam in
             (beam.isBeam
                 ? String(format: "Հեծան՝ լայնքը %.0f սմ, իջնում է %.0f սմ, տակը %.2f մ", beam.across * 100, beam.drop * 100, beam.bottom)
                 : String(format: "Ցածր առաստաղ %.2f×%.2f մ, h %.2f", beam.width, beam.depth, beam.bottom), UIColor.darkGray)

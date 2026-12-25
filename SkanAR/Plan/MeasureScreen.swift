@@ -73,18 +73,11 @@ struct MeasureScreen: View {
                 Text(live).font(.system(size: 40, weight: .bold)).monospacedDigit().shadow(radius: 4)
             }
             switch tool.step {
-            case .points where tool.mode == .outline && tool.way == .walls:
-                main("Նշել այս պատը", "rectangle.portrait", tool.add).disabled(!tool.canAdd)
-                if tool.canCloseWalls { side("Պատերը վերջացան, փակել", tool.closeWalls) }
-                if tool.count == 0 { wayPicker }
             case .points:
                 main(tool.closing ? "Փակել գիծը" : "Դնել կետ", tool.closing ? "checkmark" : "plus", tool.add)
                     .disabled(!tool.canAdd)
                 if tool.mode == .outline && tool.count >= 2 && !tool.closing {
                     side("Ավարտել առանց փակելու", tool.finishOpen)
-                }
-                if tool.mode == .outline && tool.count == 0 {
-                    wayPicker
                 }
             case .height:
                 main("Սա է բարձրությունը", "arrow.up.and.down", tool.takeHeight).disabled(!tool.canAdd)
@@ -101,19 +94,6 @@ struct MeasureScreen: View {
                 }
             }
         }
-    }
-
-    private var wayPicker: some View {
-        VStack(spacing: 6) {
-            Picker("Ինչպես չափել", selection: $tool.way) {
-                Text("Պատ առ պատ").tag(MeasureController.Way.walls)
-                Text("Անկյուններով").tag(MeasureController.Way.corners)
-            }
-            .pickerStyle(.segmented)
-            Text(tool.way == .walls ? "Լիքը սենյակի համար. անկյունը երևալը պարտադիր չէ" : "Դատարկ սենյակի համար. հատակի անկյունները պիտի երևան")
-                .font(.caption)
-        }
-        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func finish() {
@@ -148,8 +128,6 @@ private struct MeasureContainer: UIViewRepresentable {
 @MainActor
 final class MeasureController: NSObject, ObservableObject {
     enum Step { case points, height, openings }
-    /// Pointing at floor corners, or anywhere at one wall after another.
-    enum Way { case corners, walls }
     struct Tag: Identifiable {
         let id: Int
         let text: String
@@ -166,21 +144,14 @@ final class MeasureController: NSObject, ObservableObject {
     @Published private(set) var closing = false
     @Published private(set) var message = ""
 
-    @Published var way = Way.walls {
-        didSet { redraw() }
-    }
-    @Published private(set) var canCloseWalls = false
     /// Ceiling height as the system itself has recognised it.
     @Published private(set) var foundHeight: Double?
-    private var walls: [WallMark] = []
-    private var wallTarget: WallMark?
-    private var spots: [SIMD3<Float>] = []
     private var floor: Float?
     private var ticks = 0
     @Published private(set) var openingKind: PlanOpening.Kind?
     var openingCount: Int { openings.count }
 
-    var count: Int { max(points.count, walls.count) }
+    var count: Int { points.count }
 
     private struct Corner {
         var wall: Int
@@ -206,8 +177,8 @@ final class MeasureController: NSObject, ObservableObject {
     private var savedHeight = 2.7
     private let world = AnchorEntity(world: SIMD3<Float>.zero)
     private let drawn = Entity()
-    private let liveLine = MeasureController.lineEntity()
-    private let liveDot = MeasureController.dotEntity()
+    private let liveLine = ARInk.line()
+    private let liveDot = ARInk.dot()
     private var updates: (any Cancellable)?
 
     init(mode: MeasureMode) {
@@ -250,10 +221,6 @@ final class MeasureController: NSObject, ObservableObject {
             addOpeningCorner()
             return
         }
-        if mode == .outline, way == .walls {
-            addWall()
-            return
-        }
         guard let target else { return }
         if closing {
             closed = true
@@ -282,11 +249,6 @@ final class MeasureController: NSObject, ObservableObject {
         } else if step == .height {
             step = .points
             closed = false
-            if way == .walls { points = [] }
-        } else if way == .walls, mode == .outline {
-            _ = walls.popLast()
-            _ = spots.popLast()
-            updateClosing()
         } else {
             _ = points.popLast()
         }
@@ -301,55 +263,6 @@ final class MeasureController: NSObject, ObservableObject {
     func skipHeight() {
         if let foundHeight { savedHeight = foundHeight }
         step = .openings
-    }
-
-    // MARK: Wall by wall
-
-    private func addWall() {
-        guard let wall = wallTarget, let spot = target else { return }
-        walls.append(wall)
-        spots.append(spot)
-        updateClosing()
-        redraw()
-    }
-
-    private func updateClosing() { set(\.canCloseWalls, WallMark.corners(walls) != nil) }
-
-    func closeWalls() {
-        guard let corners = WallMark.corners(walls), let floor else { return }
-        points = corners.map { SIMD3(Float($0.x), floor, Float($0.y)) }
-        closed = true
-        step = .height
-        redraw()
-    }
-
-    private func aimWall(steady: Bool) {
-        wallTarget = nil
-        target = nil
-        if let frame = arView.session.currentFrame, let picture = DepthFrame.read(frame) {
-            let patch = picture.patch(share: 0.22)
-            if let wall = WallMark(points: patch) {
-                wallTarget = wall
-                let height = patch.map(\.y).reduce(0, +) / Float(max(patch.count, 1))
-                target = SIMD3(Float(wall.point.x), height, Float(wall.point.y))
-            }
-        }
-        let isParallel = walls.last.map { last in wallTarget.map { last.corner(with: $0) == nil } ?? false } ?? false
-        liveDot.isEnabled = target != nil
-        if let target { liveDot.position = target }
-        liveLine.isEnabled = false
-        set(\.closing, false)
-        set(\.live, wallTarget == nil ? nil : "Պատ \(walls.count + 1)")
-        set(\.canAdd, steady && wallTarget != nil && floor != nil && !isParallel)
-        set(\.message, wallMessage(steady: steady, isParallel: isParallel))
-    }
-
-    private func wallMessage(steady: Bool, isParallel: Bool) -> String {
-        if !steady { return "Հեռախոսը դանդաղ շարժիր, սենյակը ճանաչում եմ" }
-        if floor == nil { return "Սկզբում մի վայրկյան հատակը ցույց տուր" }
-        if wallTarget == nil { return "Նշանը պահիր պատի բաց, հարթ տեղին՝ ապրանքից վերև" }
-        if isParallel { return "Այս պատը նախորդին զուգահեռ է։ Նախ նշիր դրանց արանքի նեղ պատը" }
-        return walls.isEmpty ? "Սկսիր որևէ պատից ու գնա շրջանով՝ հերթով, ոչ մեկը բաց չթողնես" : "Հիմա՝ հաջորդ պատը, նույն ուղղությամբ"
     }
 
     /// The real floor and ceiling, from the large surfaces that the system has recognised.
@@ -432,9 +345,6 @@ final class MeasureController: NSObject, ObservableObject {
         ticks += 1
         if mode == .outline, ticks % 15 == 0 { readLevels() }
         switch step {
-        case .points where mode == .outline && way == .walls:
-            // Reading depth sixty times a second would only warm the phone.
-            if ticks % 6 == 0 { aimWall(steady: steady) }
         case .points: aimPoint(ray: ray, middle: middle, steady: steady)
         case .height: aimHeight(ray: ray, steady: steady)
         case .openings: aimOpening(ray: ray, steady: steady)
@@ -470,7 +380,7 @@ final class MeasureController: NSObject, ObservableObject {
         liveDot.isEnabled = target != nil
         if let target { liveDot.position = target }
         if let last = points.last, let target, simd_distance(last, target) > 0.005 {
-            Self.stretch(liveLine, from: last, to: target)
+            ARInk.stretch(liveLine, from: last, to: target)
             liveLine.isEnabled = true
             set(\.live, Self.text(simd_distance(last, target)))
         } else {
@@ -492,7 +402,7 @@ final class MeasureController: NSObject, ObservableObject {
                (0.3...15).contains(value) {
                 height = value
                 let top = corner + SIMD3(0, value, 0)
-                Self.stretch(liveLine, from: corner, to: top)
+                ARInk.stretch(liveLine, from: corner, to: top)
                 liveDot.position = top
             }
         }
@@ -524,7 +434,7 @@ final class MeasureController: NSObject, ObservableObject {
         liveDot.isEnabled = openingTarget != nil
         if let openingTarget { liveDot.position = position(openingTarget) }
         if let start = openingStart, let end = openingTarget {
-            Self.stretch(liveLine, from: position(start), to: position(end))
+            ARInk.stretch(liveLine, from: position(start), to: position(end))
             liveLine.isEnabled = true
             set(\.live, String(format: "%.2f × %.2f մ", abs(end.along - start.along), abs(end.height - start.height)))
         } else {
@@ -575,14 +485,13 @@ final class MeasureController: NSObject, ObservableObject {
     private func redraw() {
         drawn.children.removeAll()
         for point in points {
-            let dot = Self.dotEntity()
+            let dot = ARInk.dot()
             dot.position = point
             drawn.addChild(dot)
         }
-        if points.isEmpty { drawWalls() }
         for (a, b) in segments {
-            let line = Self.lineEntity()
-            Self.stretch(line, from: a, to: b)
+            let line = ARInk.line()
+            ARInk.stretch(line, from: a, to: b)
             drawn.addChild(line)
         }
         for opening in openings {
@@ -591,37 +500,15 @@ final class MeasureController: NSObject, ObservableObject {
             third.along = opening.from.along
             let frame = [opening.from, other, opening.to, third].map(position)
             for index in frame.indices {
-                let line = Self.lineEntity(opening.kind == .window ? .systemBlue : .brown)
-                Self.stretch(line, from: frame[index], to: frame[(index + 1) % 4])
+                let line = ARInk.line(opening.kind == .window ? .systemBlue : .brown)
+                ARInk.stretch(line, from: frame[index], to: frame[(index + 1) % 4])
                 drawn.addChild(line)
             }
         }
     }
 
-    /// Marked walls: a dot where each was measured and lines along the floor between corners.
-    private func drawWalls() {
-        for spot in spots {
-            let dot = Self.dotEntity()
-            dot.position = spot
-            drawn.addChild(dot)
-        }
-        guard let floor, walls.count >= 2 else { return }
-        let corners = zip(walls, walls.dropFirst()).compactMap { $0.corner(with: $1) }
-            .map { SIMD3(Float($0.x), floor, Float($0.y)) }
-        for (a, b) in zip(corners, corners.dropFirst()) {
-            let line = Self.lineEntity()
-            Self.stretch(line, from: a, to: b)
-            drawn.addChild(line)
-        }
-    }
-
     private func updateTags() {
         var list: [Tag] = []
-        if points.isEmpty {
-            for (index, spot) in spots.enumerated() {
-                if let place = screen(spot) { list.append(Tag(id: 2000 + index, text: "Պատ \(index + 1)", position: place)) }
-            }
-        }
         for (index, segment) in segments.enumerated() {
             if let place = screen((segment.0 + segment.1) / 2) {
                 list.append(Tag(id: index, text: Self.text(simd_distance(segment.0, segment.1)), position: place))
@@ -648,22 +535,6 @@ final class MeasureController: NSObject, ObservableObject {
 
     private static func text(_ metres: Float) -> String {
         metres < 1 ? String(format: "%.1f սմ", metres * 100) : String(format: "%.2f մ", metres)
-    }
-
-    private static func lineEntity(_ colour: UIColor = .systemOrange) -> ModelEntity {
-        ModelEntity(mesh: .generateBox(size: SIMD3(1, 0.006, 0.006)), materials: [UnlitMaterial(color: colour)])
-    }
-
-    private static func dotEntity() -> ModelEntity {
-        ModelEntity(mesh: .generateSphere(radius: 0.012), materials: [UnlitMaterial(color: .white)])
-    }
-
-    private static func stretch(_ line: Entity, from: SIMD3<Float>, to: SIMD3<Float>) {
-        let delta = to - from, size = simd_length(delta)
-        guard size > 0.0001 else { return }
-        line.position = (from + to) / 2
-        line.orientation = simd_quatf(from: SIMD3(1, 0, 0), to: delta / size)
-        line.scale = SIMD3(size, 1, 1)
     }
 }
 #endif

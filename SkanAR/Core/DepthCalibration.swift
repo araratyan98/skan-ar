@@ -9,11 +9,28 @@ struct DepthCalibration: Codable, Equatable {
         var real: Double
     }
 
+    /// The correction that a drawing was made with. Kept in the drawing, because the app may
+    /// have learned more since then.
+    struct Applied: Codable, Hashable {
+        var share = 0.0
+        var constant = 0.0
+
+        /// The length as the bare sensor would have given it.
+        func undone(_ length: Double) -> Double { (length - 2 * constant) / (1 + share) }
+
+        func corrected(_ depth: [Float]) -> [Float] {
+            guard share != 0 || constant != 0 else { return depth }
+            let factor = Float(1 + share), shift = Float(constant)
+            return depth.map { $0 > 0 ? $0 * factor + shift : $0 }
+        }
+    }
+
     private(set) var checks: [Check] = []
     var isOn = true
 
     /// Slips such as a wrong wall or centimetres for metres do not belong here.
-    mutating func add(measured: Double, real: Double) -> Bool {
+    mutating func add(measured corrected: Double, real: Double, with applied: Applied = Applied()) -> Bool {
+        let measured = applied.undone(corrected)
         guard measured > 0.5, real > 0.5, abs(real - measured) < 0.03 + measured * 0.03 else { return false }
         checks.append(Check(measured: measured, real: real))
         if checks.count > 30 { checks.removeFirst() }
@@ -24,8 +41,8 @@ struct DepthCalibration: Codable, Equatable {
 
     /// A room is measured from inside, so its length holds the constant error twice:
     /// real = measured · (1 + share) + 2 · constant
-    private var fit: (share: Double, constant: Double) {
-        guard isOn, checks.count >= 2 else { return (0, 0) }
+    var applied: Applied {
+        guard isOn, checks.count >= 2 else { return Applied() }
         let count = Double(checks.count)
         let mx = checks.reduce(0) { $0 + $1.measured } / count
         let md = checks.reduce(0) { $0 + $1.real - $1.measured } / count
@@ -37,20 +54,14 @@ struct DepthCalibration: Codable, Equatable {
         }
         // With lengths that are all alike the share stays near zero and the constant does the work.
         let share = xd / xx
-        return (share, (md - share * mx) / 2)
+        return Applied(share: share, constant: (md - share * mx) / 2)
     }
 
-    func corrected(_ depth: [Float]) -> [Float] {
-        let (share, constant) = fit
-        guard share != 0 || constant != 0 else { return depth }
-        let factor = Float(1 + share), shift = Float(constant)
-        return depth.map { $0 > 0 ? $0 * factor + shift : $0 }
-    }
+    func corrected(_ depth: [Float]) -> [Float] { applied.corrected(depth) }
 
     /// What the correction does to a wall of this length, in metres.
     func change(at length: Double) -> Double {
-        let (share, constant) = fit
-        return length * share + 2 * constant
+        length * applied.share + 2 * applied.constant
     }
 
     /// Usual difference between phone and tape, before and after the correction.

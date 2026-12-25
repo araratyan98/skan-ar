@@ -22,6 +22,17 @@ enum SpaceScene {
             shape.materials = [material]
             scene.rootNode.addChildNode(SCNNode(geometry: shape))
         }
+        for hole in space.holes ?? [] {
+            let size = (hole.to - hole.from, hole.top - hole.bottom), isX = hole.axis == .x
+            let box = SCNBox(width: isX ? 0.02 : size.0, height: size.1, length: isX ? size.0 : 0.02, chamferRadius: 0)
+            let shape = SceneMesh.plain(box), material = SCNMaterial()
+            material.diffuse.contents = hole.bottom < 0.12 ? UIColor.brown : UIColor(red: 0.45, green: 0.72, blue: 0.95, alpha: 1)
+            material.isDoubleSided = true
+            shape.materials = [material]
+            let node = SCNNode(geometry: shape), along = (hole.from + hole.to) / 2
+            node.position = SCNVector3(Float(isX ? hole.plane : along), Float((hole.bottom + hole.top) / 2), Float(isX ? along : hole.plane))
+            scene.rootNode.addChildNode(node)
+        }
         if let dots, !dots.x.isEmpty { scene.rootNode.addChildNode(cloud(dots)) }
         return scene
     }

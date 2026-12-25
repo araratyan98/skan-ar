@@ -224,7 +224,7 @@ struct SpaceScreen: View {
             }
             Menu {
                 Button("Համեմատել ուրիշ գծագրի հետ", systemImage: "square.2.layers.3d") { comparing = true }
-                Toggle("Ցույց տալ կահույքն ու կախված իրերը", systemImage: "sofa", isOn: keepsLow)
+                Toggle("Ցույց տալ հատակի ու պատի իրերը", systemImage: "sofa", isOn: keepsLow)
                 Button("Վերանվանել", systemImage: "pencil") {
                     text = space.name
                     asking = .name
@@ -292,7 +292,9 @@ struct SpaceScreen: View {
                 problem = "Երկարությունը թվով գրիր, օրինակ՝ 3.425։"
                 return
             }
+            let measured = abs(to - from)
             change { try $0.setDistance(axis, from: from, to: to, exact: typed) }
+            store.learn([(measured, typed)], with: space.sensor)
         case nil: break
         }
         selected = nil

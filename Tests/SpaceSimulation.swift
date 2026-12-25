@@ -431,6 +431,9 @@ func testSpaces(_ check: (Bool, String) -> Void) throws {
     check((sensor.usualError?.after ?? 1) < (sensor.usualError?.before ?? 0) / 4, "and mostly removed")
     let fixedDepth = sensor.corrected([2.0, 0])
     check(abs(fixedDepth[0] - 2.016) < 0.004 && fixedDepth[1] == 0, "depth itself is corrected")
+    var later = sensor
+    _ = later.add(measured: 4 + sensor.change(at: 4), real: 4 + sensor.change(at: 4), with: sensor.applied)
+    check(abs(later.change(at: 5) - sensor.change(at: 5)) < 0.002, "a corrected drawing that is right teaches nothing new")
     sensor.isOn = false
     check(sensor.corrected([2.0]) == [2.0], "can be switched off")
 

@@ -124,6 +124,7 @@ private final class SpaceScanner: ObservableObject {
         }
         recorder.onSeen = { [weak self] seen in Task { @MainActor in self?.seen = seen } }
         arView.automaticallyConfigureSession = false
+        DepthFrame.useLatestCorrection()
         arView.session.delegate = recorder
         arView.session.delegateQueue = recorder.queue
         arView.session.run(configuration)
@@ -149,7 +150,10 @@ private final class SpaceScanner: ObservableObject {
         recorder.build(name: name) { [weak self] result in
             Task { @MainActor in
                 switch result {
-                case .success(let found): use(found.model, found.dots)
+                case .success(let found):
+                    var model = found.model
+                    model.sensor = DepthFrame.correction
+                    use(model, found.dots)
                 case .failure(let error):
                     let isFloor = (error as? SpaceBuilder.Failure) == .noFloor
                     self?.phase = .failed(isFloor

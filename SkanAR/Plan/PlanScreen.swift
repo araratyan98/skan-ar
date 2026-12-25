@@ -16,6 +16,8 @@ struct PlanScreen: View {
     @State private var text = ""
     @State private var deleting = false
     @State private var comparing = false
+    @State private var checking = false
+    @State private var showsDiagonals = false
 
     private enum Question { case name, height }
 
@@ -43,6 +45,7 @@ struct PlanScreen: View {
             WallSheet(plan: plan, wall: wall) { apply($0, message: $1) }
         }
         .sheet(item: $shared) { ShareSheet(url: $0.url) }
+        .sheet(isPresented: $checking) { CheckSheet(plan: plan) { apply($0, message: $1) } }
         .sheet(isPresented: $comparing) { CompareSheet(plan: plan, excluding: plan.id) }
         .alert(asking == .name ? "Նոր անուն" : "Առաստաղի բարձրությունը (մ)", isPresented: askingShown) {
             TextField("", text: $text).keyboardType(asking == .name ? .default : .decimalPad)
@@ -60,7 +63,7 @@ struct PlanScreen: View {
     @ViewBuilder private var content: some View {
         Group {
             if tab == .drawing {
-                PlanCanvas(plan: plan, selected: selected) { wall in
+                PlanCanvas(plan: plan, selected: selected, showsDiagonals: showsDiagonals) { wall in
                     selected = wall
                     editingWall = plan.walls.first { $0.id == wall }
                 }
@@ -97,6 +100,8 @@ struct PlanScreen: View {
 
     private var fixButton: some View {
         HStack {
+            Button { checking = true } label: { Image(systemName: "checkmark.seal").font(.headline) }
+                .buttonStyle(.bordered).accessibilityLabel("Ստուգել լազերով")
             Button(action: straighten) {
                 Label(plan.isSquared ? "Անկյուններն ուղիղ են" : "Ուղղել անկյունները",
                       systemImage: plan.isSquared ? "checkmark" : "wand.and.stars")
@@ -120,6 +125,8 @@ struct PlanScreen: View {
                     Button("3D մոդել (USDZ)", systemImage: "cube") { share("usdz") }
                 }
                 Section {
+                    Button("Ստուգել լազերով", systemImage: "checkmark.seal") { checking = true }
+                    Toggle("Անկյունագծեր", systemImage: "line.diagonal", isOn: $showsDiagonals)
                     Button("Համեմատել ուրիշ գծագրի հետ", systemImage: "square.2.layers.3d") { comparing = true }
                     Button("Վերանվանել", systemImage: "pencil") { ask(.name, plan.name) }
                     Button("Փոխել բարձրությունը", systemImage: "arrow.up.and.down") {
@@ -227,6 +234,7 @@ extension Double {
 private struct WallSheet: View {
     let wall: PlanWall
     let onChange: (FloorPlan, String?) -> Void
+    @EnvironmentObject private var store: ScanStore
     @Environment(\.dismiss) private var dismiss
     @State private var plan: FloorPlan
     @State private var length: String
@@ -251,7 +259,7 @@ private struct WallSheet: View {
                 } header: {
                     Text("Պատ")
                 } footer: {
-                    Text(problem ?? "Գրիր լազերային մետրով չափածը, և գծագիրը ճշգրիտ կհարմարվի դրան։")
+                    Text(problem ?? hint)
                         .foregroundStyle(problem == nil ? Color.secondary : .red)
                 }
                 ForEach($plan.openings) { $opening in
@@ -269,6 +277,11 @@ private struct WallSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var hint: String {
+        let base = "Գրիր լազերային մետրով չափածը, և գծագիրը ճշգրիտ կհարմարվի դրան։"
+        return wall.error.map { String(format: "Հեռախոսով չափված է մոտ ±%.0f մմ ճշգրտությամբ։ ", $0 * 1000) + base } ?? base
     }
 
     /// Only while no other wall has a hand-measured length that scaling would spoil.
@@ -327,6 +340,7 @@ private struct WallSheet: View {
             } else if abs(typed - plan.length(wall)) > 0.0006 {
                 changed = try plan.settingLength(typed, of: wall.id)
             }
+            if wall.exactLength == nil, abs(typed - plan.length(wall)) > 0.0006 { store.learn([(plan.length(wall), typed)], with: plan.sensor) }
             changed.clampOpenings()
             onChange(changed, plan.isSquared && !changed.isSquared ? "Այս չափով անկյունները էլ ուղիղ 90° չեն" : nil)
             dismiss()

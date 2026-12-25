@@ -2,6 +2,13 @@
 import ARKit
 
 extension DepthFrame {
+    /// Set before a scan starts: it must not change its scale halfway.
+    nonisolated(unsafe) private(set) static var correction = DepthCalibration.stored.applied
+
+    static func useLatestCorrection() {
+        correction = DepthCalibration.stored.applied
+    }
+
     static func read(_ frame: ARFrame) -> DepthFrame? {
         guard let scene = frame.sceneDepth, let sure = scene.confidenceMap else { return nil }
         let map = scene.depthMap
@@ -14,7 +21,7 @@ extension DepthFrame {
         let place = frame.camera.transform
         func axis(_ c: SIMD4<Float>) -> SIMD3<Float> { SIMD3(c.x, c.y, c.z) }
         return DepthFrame(
-            width: width, height: height, depth: depth, confidence: confidence,
+            width: width, height: height, depth: correction.corrected(depth), confidence: confidence,
             focalX: lens.columns.0.x * sx, focalY: lens.columns.1.y * sy,
             centreX: lens.columns.2.x * sx, centreY: lens.columns.2.y * sy,
             axisX: axis(place.columns.0), axisY: axis(place.columns.1), axisZ: axis(place.columns.2),

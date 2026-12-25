@@ -89,7 +89,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in space; do
+          for screen in home hand surveyed check; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 15
             xcrun simctl io "$SIM" screenshot $screen.png

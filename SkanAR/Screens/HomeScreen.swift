@@ -7,6 +7,7 @@ struct HomeScreen: View {
         case resume(PendingScan)
         case room
         case space
+        case survey
         case outline
         case ruler
 
@@ -16,6 +17,7 @@ struct HomeScreen: View {
             case .resume(let scan): scan.id.uuidString
             case .room: "room"
             case .space: "space"
+            case .survey: "survey"
             case .outline: "outline"
             case .ruler: "ruler"
             }
@@ -34,6 +36,8 @@ struct HomeScreen: View {
     @State private var choosingQuality = false
     @State private var preparingCar = false
     @State private var choosingRoom = false
+    @State private var choosingHand = false
+    @State private var calibrating = false
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
 
@@ -49,6 +53,11 @@ struct HomeScreen: View {
                 .padding()
             }
             .navigationTitle("Ի՞նչ ենք անում")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Հեռախոսի ճշտում", systemImage: "scope") { calibrating = true }
+                }
+            }
             .navigationDestination(for: Place.self, destination: destination)
         }
         .sheet(isPresented: $choosingQuality) {
@@ -63,6 +72,13 @@ struct HomeScreen: View {
                 open(isTrue ? .space : .room)
             }
         }
+        .sheet(isPresented: $choosingHand) {
+            HandSheet { turning in
+                choosingHand = false
+                open(turning ? .survey : .outline)
+            }
+        }
+        .sheet(isPresented: $calibrating) { CalibrationSheet() }
         .sheet(isPresented: $preparingCar) {
             CarSheet {
                 preparingCar = false
@@ -89,23 +105,22 @@ struct HomeScreen: View {
 
     private var menu: some View {
         VStack(spacing: 14) {
-            MenuCard(title: "Առարկայի 3D սկան", detail: "Կոշիկ, աթոռ, արձանիկ՝ իրական չափով",
-                     icon: "cube.transparent", colours: [Color(red: 0.86, green: 0.33, blue: 0.06), Color(red: 0.62, green: 0.14, blue: 0.1)],
-                     isLarge: true) { choosingQuality = true }
-                .disabled(!CaptureFlow.isSupported)
-            MenuCard(title: "Մեքենայի թյունինգ", detail: "Բամպեր, շեմ, կապոտ՝ մմ-ով, STL և CAD ֆայլերով",
-                     icon: "car.side", colours: [Color(red: 0.24, green: 0.27, blue: 0.32), Color(red: 0.1, green: 0.11, blue: 0.14)],
-                     isLarge: true) { preparingCar = true }
-                .disabled(!CaptureFlow.isSupported)
-            MenuCard(title: "Սենյակի հատակագիծ", detail: "Իրական տեսքով՝ պատ, հեծան, սյուն, խորշ, ամեն կտրվածք",
+            MenuCard(title: "Տան սկան", detail: "Դատարկ տունը՝ ինչպես կա. պատ, հեծան, խորշ, բացվածք",
                      icon: "square.split.bottomrightquarter", colours: [Color(red: 0.1, green: 0.36, blue: 0.62), Color(red: 0.06, green: 0.2, blue: 0.42)],
                      isLarge: true) { choosingRoom = true }
                 .disabled(!RoomScanScreen.isSupported || !SpaceScanScreen.isSupported)
+            MenuCard(title: "Ձեռքով չափագրում", detail: "Լազերի պես. կանգնիր մեջտեղում, պտտվիր, պատերը կչափվեն",
+                     icon: "scope", colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)],
+                     isLarge: true) { choosingHand = true }
+                .disabled(!SpaceScanScreen.isSupported)
             HStack(spacing: 14) {
-                MenuCard(title: "Գծել կետերով", detail: "Ձեռքով չափել ու համեմատել",
-                         icon: "point.topleft.down.to.point.bottomright.curvepath",
-                         colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)]) { tool = .outline }
-                MenuCard(title: "Քանոն", detail: "Երկարություն, անկյուն",
+                MenuCard(title: "Առարկա", detail: "3D սկան՝ իրական չափով",
+                         icon: "cube.transparent", colours: [Color(red: 0.86, green: 0.33, blue: 0.06), Color(red: 0.62, green: 0.14, blue: 0.1)]) { choosingQuality = true }
+                    .disabled(!CaptureFlow.isSupported)
+                MenuCard(title: "Մեքենա", detail: "Թյունինգ՝ մմ-ով, CAD",
+                         icon: "car.side", colours: [Color(red: 0.24, green: 0.27, blue: 0.32), Color(red: 0.1, green: 0.11, blue: 0.14)]) { preparingCar = true }
+                    .disabled(!CaptureFlow.isSupported)
+                MenuCard(title: "Քանոն", detail: "Արագ չափել",
                          icon: "ruler", colours: [Color(red: 0.36, green: 0.27, blue: 0.56), Color(red: 0.22, green: 0.15, blue: 0.38)]) { tool = .ruler }
             }
         }
@@ -124,6 +139,8 @@ struct HomeScreen: View {
                 store.save(space, dots: dots)
                 path = [.space(space.id)]
             }
+        case .survey:
+            SurveyScreen(onDone: open)
         case .outline:
             MeasureScreen(mode: .outline, onDone: open)
         case .ruler:
@@ -280,6 +297,54 @@ struct QualitySheet: View {
                 VStack(alignment: .leading) {
                     Text(title).font(.headline)
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Two ways to measure by hand.
+struct HandSheet: View {
+    /// True for turning on the spot, false for corner after corner.
+    let onPick: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Ձեռքով չափագրում").font(.title2.bold())
+            ChoiceRow(title: "Պտտվել ու չափել", detail: "Կանգնում ես մեջտեղում և պտտվում։ Ամեն պատը ինքն է բռնվում", icon: "arrow.triangle.2.circlepath") { onPick(true) }
+            ChoiceRow(title: "Անկյուն առ անկյուն", detail: "Հատակի ամեն անկյունում ինքդ ես կետ դնում", icon: "point.topleft.down.to.point.bottomright.curvepath") { onPick(false) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Որ ճշգրիտ լինի").font(.headline)
+                Label("Մնա նույն տեղում, միայն պտտվիր", systemImage: "figure.stand")
+                Label("Լույսը միացրու, լրիվ սպիտակ պատին թերթ փակցրու", systemImage: "lightbulb")
+                Label("Վերջում 2-3 պատ ստուգիր լազերով", systemImage: "checkmark.seal")
+            }
+            .font(.subheadline).padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct ChoiceRow: View {
+    let title: String
+    let detail: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).frame(width: 36).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)

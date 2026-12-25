@@ -41,6 +41,8 @@ struct SpaceModel: Codable, Equatable, Identifiable {
     var keepsLow = true
     /// Optional: rooms measured with earlier versions have none.
     var holes: [Hole]?
+    /// Correction of the sensor that was in use. Optional for the same reason.
+    var sensor: DepthCalibration.Applied?
 
     // MARK: Boxes
 

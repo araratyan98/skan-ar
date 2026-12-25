@@ -18,6 +18,9 @@ struct PreviewRoot: View {
             case "quality": QualitySheet { _ in }
             case "car": CarSheet {}
             case "room": RoomSheet { _ in }
+            case "hand": HandSheet { _ in }
+            case "check": CheckSheet(plan: Self.surveyed) { _, _ in }
+            case "surveyed": NavigationStack { PlanScreen(plan: Self.surveyed) }
             case "dump": Text("PDF").onAppear(perform: Self.dump)
             case "space": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots) }
             case "section": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots, tab: .section) }
@@ -54,8 +57,21 @@ struct PreviewRoot: View {
         let plan = space.plan(at: 1.2)
         let files = SpaceFiles(space: space, level: 1.2, cutX: 0.8, cutZ: 1.3, weak: [plan.walls[2].id], confirmed: 0.86)
         try? files.pdf.write(to: folder.appendingPathComponent("room.pdf"))
-        try? PlanFiles.pdf(square).write(to: folder.appendingPathComponent("plan.pdf"))
+        try? PlanFiles.pdf(surveyed).write(to: folder.appendingPathComponent("plan.pdf"))
         try? Data().write(to: folder.appendingPathComponent("done"))
+    }
+
+    /// An empty room as it comes out of measuring by hand: slanted wall, niche, ledge, beam.
+    static var surveyed: FloorPlan {
+        let points = [(0.0, 0.0), (5.2, 0.02), (6.1, 1.6), (6.08, 4.1), (3.4, 4.08), (3.4, 3.7), (0.0, 3.72)]
+        var plan = PlanBuilder.outline(name: "Նոր տուն, սենյակ 1", points: points.map { PlanPoint(x: $0.0, y: $0.1) }, closed: true, height: 2.8)
+        plan.cornerHeights = [2.795, 2.801, 2.806, 2.81, 2.804, 2.803, 2.798]
+        for index in plan.walls.indices { plan.walls[index].error = 0.008 + 0.002 * Double(index % 3) }
+        var notes = SurveyNotes()
+        notes.openings = [(.window, .init(wall: 0, (0.9, 0.9), (2.5, 2.3))), (.door, .init(wall: 6, (1.2, 0), (2.1, 2.1)))]
+        notes.recesses = [(true, .init(wall: 0, (3.6, 0), (4.5, 1.0)), 0.25), (false, .init(wall: 2, (0.8, 0), (2.0, 0.9)), 0.2)]
+        notes.beams = [(PlanPoint(x: 0, y: 2.2), PlanPoint(x: 6.09, y: 2.45), 2.5)]
+        return notes.finish(plan)
     }
 
     /// Like a real store room: two parts with piers between them and a beam along one wall.

@@ -120,6 +120,9 @@ struct FloorPlan: Codable, Hashable, Identifiable {
     var rooms: [PlanRoom]?
     /// Room height at every corner, in the order of `corners`.
     var cornerHeights: [Double]?
+    /// Set when the depth sensor measured this plan: only then does a laser reading say
+    /// something about the sensor.
+    var sensor: DepthCalibration.Applied?
 
     func index(of wall: UUID) -> Int? { walls.firstIndex { $0.id == wall } }
     func ends(_ wall: PlanWall) -> (PlanPoint, PlanPoint) { (corners[wall.start], corners[wall.end]) }
@@ -285,6 +288,19 @@ struct FloorPlan: Codable, Hashable, Identifiable {
             case .passage: "Բ"
             }
             return ("\(letter)\(counts[opening.kind] ?? 0)", opening)
+        }
+    }
+
+    /// Խ1, Խ2 for niches and Ե1, Ե2 for ledges, largest first.
+    var recessMarks: [(mark: String, recess: PlanRecess)] {
+        var niches = 0, ledges = 0
+        return (recesses ?? []).map { recess in
+            if recess.isNiche {
+                niches += 1
+                return ("Խ\(niches)", recess)
+            }
+            ledges += 1
+            return ("Ե\(ledges)", recess)
         }
     }
 

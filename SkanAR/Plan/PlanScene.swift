@@ -44,6 +44,17 @@ enum PlanScene {
             add(box: (item.width, item.height, item.depth), at: item.center - middle, bottom: 0,
                 angle: item.angle, paint: paint(UIColor(red: 0.96, green: 0.72, blue: 0.5, alpha: 1)), to: scene)
         }
+        for beam in plan.overheads ?? [] where beam.isPassage != true {
+            add(box: (beam.width, beam.drop, beam.depth), at: beam.middle - middle, bottom: beam.bottom, angle: 0,
+                paint: paint(UIColor(red: 0.95, green: 0.55, blue: 0.25, alpha: 1)), to: scene)
+        }
+        for recess in plan.recesses ?? [] {
+            let along: PlanPoint = (recess.shape[1] - recess.shape[0]).unit
+            // A ledge is a real box; a niche is shown as its dark opening in the wall.
+            let colour = recess.isNiche ? UIColor(red: 0.2, green: 0.5, blue: 0.48, alpha: 1) : UIColor(white: 0.85, alpha: 1)
+            add(box: (recess.width, recess.height, recess.isNiche ? max(recess.depth, PlanDrawing.wallThickness + 0.02) : recess.depth),
+                at: recess.middle - middle, bottom: recess.bottom, angle: atan2(along.y, along.x), paint: paint(colour), to: scene)
+        }
         addFloor(plan, middle: middle, to: scene)
         return scene
     }
