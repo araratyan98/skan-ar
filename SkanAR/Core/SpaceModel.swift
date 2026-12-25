@@ -113,9 +113,16 @@ struct SpaceModel: Codable, Equatable, Identifiable {
     /// cut crosses beams instead of running along inside one.
     func usualCut(across axis: Axis) -> Double {
         let planes = planes(axis)
-        guard planes.count >= 4 else { return ((planes.first ?? 0) + (planes.last ?? 0)) / 2 }
-        let widest = (1..<planes.count - 2).max { planes[$0 + 1] - planes[$0] < planes[$1 + 1] - planes[$1] } ?? 1
-        return (planes[widest] + planes[widest + 1]) / 2
+        guard planes.count >= 4 else { return planes.first ?? 0 }
+        var place = planes[1], widest = 0.0
+        for index in 1..<planes.count - 2 {
+            let gap: Double = planes[index + 1] - planes[index]
+            if gap > widest {
+                widest = gap
+                place = planes[index] + gap / 2
+            }
+        }
+        return place
     }
 
     // MARK: Hand-measured corrections
