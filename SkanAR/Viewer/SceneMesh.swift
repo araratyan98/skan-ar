@@ -29,7 +29,7 @@ enum SceneMesh {
                              bytes.loadUnaligned(fromByteOffset: start + 8, as: Float.self))
             }
         }
-        let channel = geometry.sourceChannels.flatMap { position < $0.count ? $0[position].intValue : nil } ?? 0
+        let channel = geometry.geometrySourceChannels.flatMap { position < $0.count ? $0[position].intValue : nil } ?? 0
         for element in geometry.elements { mesh.triangles += triangles(element, channel: channel) }
         let limit = Int32(mesh.points.count)
         mesh.triangles.removeAll { $0.max() >= limit || $0.min() < 0 }
