@@ -29,6 +29,22 @@ enum SceneMeshTest {
         let xs = mesh.points.map(\.x)
         let good = abs(volume - expected) / expected < 0.02 && abs((xs.max() ?? 0) - 1.025) < 0.0001
         print(good ? "ok   " : "FAIL ", "triangles \(name): \(mesh.triangles.count), volume \(volume) of \(expected)")
-        if !good { exit(1) }
+        if good { return }
+        scene.rootNode.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for source in geometry.sources {
+                print("  source", source.semantic.rawValue, "count", source.vectorCount, "parts", source.componentsPerVector,
+                      "bytes", source.bytesPerComponent, "offset", source.dataOffset, "stride", source.dataStride, "data", source.data.count)
+            }
+            for element in geometry.elements {
+                print("  element", element.primitiveType.rawValue, "count", element.primitiveCount, "bytes", element.bytesPerIndex,
+                      "channels", element.indicesChannelCount, element.hasInterleavedIndicesChannels, "data", element.data.count,
+                      "range", element.primitiveRange)
+            }
+            let single = SceneMesh.read(node)
+            print("  box", node.boundingBox, "read", single.points.reduce(SIMD3(repeating: Float.infinity), pointwiseMin),
+                  single.points.reduce(SIMD3(repeating: -Float.infinity), pointwiseMax), "transform", node.simdWorldTransform)
+        }
+        exit(1)
     }
 }

@@ -13,6 +13,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Run tests
+        run: |
+          swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift -o "$RUNNER_TEMP/t"
+          "$RUNNER_TEMP/t"
+          swiftc -parse-as-library SkanAR/Core/MeshFiles.swift SkanAR/Viewer/SceneMesh.swift \
+            Tests/SceneMeshTest.swift -o "$RUNNER_TEMP/m"
+          "$RUNNER_TEMP/m"
       - name: Generate Xcode project
         run: |
           # Homebrew compiles XcodeGen from source on Intel, so use the official binary.
@@ -48,13 +55,6 @@ jobs:
           lipo -archs $app/SkanAR | grep -qw arm64
           test -f $app/Assets.car
           ls $app
-      - name: Test storage layer
-        run: |
-          swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift -o "$RUNNER_TEMP/t"
-          "$RUNNER_TEMP/t"
-          swiftc -parse-as-library SkanAR/Core/MeshFiles.swift SkanAR/Viewer/SceneMesh.swift \
-            Tests/SceneMeshTest.swift -o "$RUNNER_TEMP/m"
-          "$RUNNER_TEMP/m"
       - uses: actions/upload-artifact@v4
         with:
           name: SkanAR-ipa
