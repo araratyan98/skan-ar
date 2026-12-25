@@ -67,11 +67,20 @@ struct DetailScreen: View {
                     calibrating = true
                 }
                 .disabled(item.measuredSize == nil)
+                Toggle("Մաքրել տակի եզրը", systemImage: "scissors", isOn: cleanBase)
                 Button("Ջնջել", systemImage: "trash", role: .destructive) { deleting = true }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
         }
+    }
+
+    private var cleanBase: Binding<Bool> {
+        Binding(get: { item.cleanBase ?? true }, set: { on in
+            var changed = item
+            changed.cleanBase = on
+            store.update(changed)
+        })
     }
 
     private func loadScene() -> SCNScene? {

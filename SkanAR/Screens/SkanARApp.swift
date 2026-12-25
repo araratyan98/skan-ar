@@ -6,7 +6,11 @@ struct SkanARApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryScreen().environmentObject(store)
+            #if targetEnvironment(simulator)
+            PreviewRoot(screen: UserDefaults.standard.string(forKey: "screen") ?? "home")
+            #else
+            HomeScreen().environmentObject(store)
+            #endif
         }
     }
 }

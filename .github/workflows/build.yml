@@ -50,10 +50,46 @@ jobs:
           ls $app
       - name: Test storage layer
         run: |
-          swiftc SkanAR/Core/ScanLibrary.swift Tests/main.swift -o "$RUNNER_TEMP/t"
+          swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift -o "$RUNNER_TEMP/t"
           "$RUNNER_TEMP/t"
       - uses: actions/upload-artifact@v4
         with:
           name: SkanAR-ipa
           path: SkanAR.ipa
           if-no-files-found: error
+  # Screenshots of the screens, printed into the log. Only when a commit asks for them.
+  preview:
+    if: contains(github.event.head_commit.message, '[preview]')
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+      - name: Boot a simulator
+        run: |
+          xcrun simctl list devices available | grep -E 'iOS|Pro Max'
+          id=$(xcrun simctl list devices available | grep -E 'iPhone 1[67] Pro Max' | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "SIM=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project SkanAR.xcodeproj -scheme SkanAR -configuration Debug \
+            -destination "id=$SIM" -derivedDataPath simbuild ONLY_ACTIVE_ARCH=YES build 2>&1 | grep -E 'error:|BUILD'
+      - name: Take screenshots
+        run: |
+          xcrun simctl bootstatus "$SIM"
+          xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
+          for screen in home quality plan square model pdf object; do
+            xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
+            sleep 9
+            xcrun simctl io "$SIM" screenshot $screen.png
+            sips -s format jpeg -s formatOptions 60 --resampleWidth 560 $screen.png --out $screen.jpg > /dev/null
+            echo "SHOT-BEGIN $screen"; base64 -i $screen.jpg | fold -w 1000; echo "SHOT-END"
+          done

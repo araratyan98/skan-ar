@@ -1,0 +1,384 @@
+import SwiftUI
+
+enum MeasureMode { case outline, ruler }
+
+#if targetEnvironment(simulator)
+struct MeasureScreen: View {
+    let mode: MeasureMode
+    let onDone: (FloorPlan) -> Void
+    var body: some View { Color.black }
+}
+#else
+import ARKit
+import Combine
+import RealityKit
+
+/// Point at a corner, press the button, and lines with their lengths appear.
+struct MeasureScreen: View {
+    let onDone: (FloorPlan) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var tool: MeasureController
+
+    init(mode: MeasureMode, onDone: @escaping (FloorPlan) -> Void) {
+        self.onDone = onDone
+        _tool = StateObject(wrappedValue: MeasureController(mode: mode))
+    }
+
+    var body: some View {
+        ZStack {
+            MeasureContainer(tool: tool).ignoresSafeArea()
+            overlay.ignoresSafeArea().allowsHitTesting(false)
+            VStack(spacing: 12) {
+                HStack {
+                    round("xmark", "Փակել") { dismiss() }
+                    Spacer()
+                    if tool.mode == .ruler { round("camera", "Լուսանկարել", action: tool.takePhoto) }
+                    round("arrow.uturn.backward", "Հետ տալ", action: tool.undo)
+                }
+                Text(tool.message).font(.callout.weight(.medium)).multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                Spacer()
+                controls
+            }
+            .padding()
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { tool.start() }
+        .onDisappear { tool.stop() }
+    }
+
+    private var overlay: some View {
+        ZStack {
+            ForEach(tool.tags) { tag in
+                Text(tag.text)
+                    .font(.footnote.weight(.bold)).monospacedDigit().foregroundStyle(.black)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(tag.isAngle ? Color.yellow : .white, in: Capsule())
+                    .position(tag.position)
+            }
+            GeometryReader { space in
+                Image(systemName: tool.closing ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(tool.canAdd ? Color.white : .red)
+                    .shadow(radius: 3)
+                    .position(x: space.size.width / 2, y: space.size.height / 2)
+            }
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            if let live = tool.live {
+                Text(live).font(.system(size: 40, weight: .bold)).monospacedDigit().shadow(radius: 4)
+            }
+            switch tool.step {
+            case .points:
+                main(tool.closing ? "Փակել գիծը" : "Դնել կետ", tool.closing ? "checkmark" : "plus", tool.add)
+                    .disabled(!tool.canAdd)
+                if tool.mode == .outline && tool.count >= 2 && !tool.closing {
+                    side("Ավարտել առանց փակելու") { finish() }
+                }
+            case .height:
+                main("Սա է բարձրությունը", "arrow.up.and.down", { tool.takeHeight(); finish() })
+                    .disabled(!tool.canAdd)
+                side("Բաց թողնել (2.70 մ)") { finish() }
+            }
+        }
+    }
+
+    private func finish() {
+        let plan = tool.plan
+        dismiss()
+        onDone(plan)
+    }
+
+    private func main(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+    }
+
+    private func side(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(.bordered).controlSize(.large).tint(.white)
+    }
+
+    private func round(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+        }
+        .foregroundStyle(.white).accessibilityLabel(label)
+    }
+}
+
+private struct MeasureContainer: UIViewRepresentable {
+    let tool: MeasureController
+    func makeUIView(context: Context) -> ARView { tool.arView }
+    func updateUIView(_ view: ARView, context: Context) {}
+}
+
+@MainActor
+final class MeasureController: NSObject, ObservableObject {
+    enum Step { case points, height }
+    struct Tag: Identifiable {
+        let id: Int
+        let text: String
+        let position: CGPoint
+        var isAngle = false
+    }
+
+    let mode: MeasureMode
+    let arView = ARView(frame: .zero)
+    @Published private(set) var step = Step.points
+    @Published private(set) var tags: [Tag] = []
+    @Published private(set) var live: String?
+    @Published private(set) var canAdd = false
+    @Published private(set) var closing = false
+    @Published private(set) var message = ""
+
+    var count: Int { points.count }
+
+    private var points: [SIMD3<Float>] = []
+    private var closed = false
+    private var target: SIMD3<Float>?
+    private var height: Float?
+    private var savedHeight = 2.7
+    private let world = AnchorEntity(world: SIMD3<Float>.zero)
+    private let drawn = Entity()
+    private let liveLine = MeasureController.lineEntity()
+    private let liveDot = MeasureController.dotEntity()
+    private var updates: (any Cancellable)?
+
+    init(mode: MeasureMode) {
+        self.mode = mode
+        super.init()
+        for part in [drawn, liveLine, liveDot] { world.addChild(part) }
+        arView.scene.addAnchor(world)
+        let coaching = ARCoachingOverlayView(frame: arView.bounds)
+        coaching.session = arView.session
+        coaching.goal = mode == .outline ? .horizontalPlane : .tracking
+        coaching.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        arView.addSubview(coaching)
+    }
+
+    func start() {
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal, .vertical]
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            configuration.sceneReconstruction = .mesh
+        }
+        arView.session.run(configuration)
+        updates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in self?.tick() }
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    func stop() {
+        updates = nil
+        arView.session.pause()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    // MARK: Actions
+
+    func add() {
+        guard let target else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if closing {
+            closed = true
+            step = .height
+        } else {
+            points.append(target)
+        }
+        redraw()
+    }
+
+    func undo() {
+        if step == .height {
+            step = .points
+            closed = false
+        } else {
+            _ = points.popLast()
+        }
+        redraw()
+    }
+
+    func takeHeight() { if let height { savedHeight = Double(height) } }
+
+    var plan: FloorPlan {
+        PlanBuilder.outline(
+            name: "Գծագիր " + Date().formatted(date: .numeric, time: .shortened),
+            points: points.map { PlanPoint(x: Double($0.x), y: Double($0.z)) },
+            closed: closed, height: savedHeight)
+    }
+
+    func takePhoto() {
+        // The labels are drawn over the camera picture, so the whole view is captured.
+        guard let window = arView.window else { return }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    // MARK: Every frame
+
+    private func tick() {
+        let middle = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
+        var steady = false
+        if case .normal? = arView.session.currentFrame?.camera.trackingState { steady = true }
+        let ray = arView.ray(through: middle)
+
+        if step == .height {
+            aimHeight(ray: ray, steady: steady)
+        } else {
+            aimPoint(ray: ray, middle: middle, steady: steady)
+        }
+        updateTags()
+    }
+
+    private func aimPoint(ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)?, middle: CGPoint, steady: Bool) {
+        var found: SIMD3<Float>?
+        if mode == .outline, let first = points.first, let ray {
+            // All floor corners share the first corner's height. Crossing the view line
+            // with that plane is steadier than a new measurement for every corner.
+            found = Rays.floor(origin: ray.origin, direction: ray.direction, height: first.y)
+        } else {
+            let alignment: ARRaycastQuery.TargetAlignment = mode == .outline ? .horizontal : .any
+            let hit = arView.raycast(from: middle, allowing: .estimatedPlane, alignment: alignment).first
+            found = hit.map { SIMD3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z) }
+        }
+        if let found, let old = target, simd_distance(found, old) < 0.05 {
+            target = mix(old, found, t: 0.3)
+        } else {
+            target = found
+        }
+        var nearFirst = false
+        if mode == .outline, points.count >= 3, let target, let first = points.first {
+            nearFirst = simd_distance(target, first) < 0.15
+            if nearFirst { self.target = first }
+        }
+        set(\.closing, nearFirst)
+        set(\.canAdd, steady && target != nil)
+        set(\.message, pointMessage(steady: steady))
+
+        liveDot.isEnabled = target != nil
+        if let target { liveDot.position = target }
+        if let last = points.last, let target, simd_distance(last, target) > 0.005 {
+            Self.stretch(liveLine, from: last, to: target)
+            liveLine.isEnabled = true
+            set(\.live, Self.text(simd_distance(last, target)))
+        } else {
+            liveLine.isEnabled = false
+            set(\.live, nil)
+        }
+    }
+
+    private func aimHeight(ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)?, steady: Bool) {
+        height = nil
+        if let ray {
+            // Uses the corner that the phone is facing.
+            let facing = simd_normalize(SIMD2(ray.direction.x, ray.direction.z))
+            let corner = points.max {
+                simd_dot(simd_normalize(SIMD2($0.x - ray.origin.x, $0.z - ray.origin.z)), facing)
+                    < simd_dot(simd_normalize(SIMD2($1.x - ray.origin.x, $1.z - ray.origin.z)), facing)
+            }
+            if let corner, let value = Rays.height(origin: ray.origin, direction: ray.direction, above: corner),
+               (0.3...15).contains(value) {
+                height = value
+                let top = corner + SIMD3(0, value, 0)
+                Self.stretch(liveLine, from: corner, to: top)
+                liveDot.position = top
+            }
+        }
+        liveLine.isEnabled = height != nil
+        liveDot.isEnabled = height != nil
+        set(\.closing, false)
+        set(\.canAdd, steady && height != nil)
+        set(\.live, height.map(Self.text))
+        set(\.message, "Կանգնիր անկյան դիմաց ու նշանը բարձրացրու մինչև առաստաղ")
+    }
+
+    private func pointMessage(steady: Bool) -> String {
+        if !steady { return "Հեռախոսը դանդաղ շարժիր, սենյակը ճանաչում եմ" }
+        if mode == .ruler {
+            return points.isEmpty ? "Նշանը պահիր չափելու տեղի սկզբին" : "Հիմա՝ հաջորդ կետին"
+        }
+        if points.isEmpty { return "Նշանը պահիր հատակի առաջին անկյունին" }
+        if closing { return "Սա առաջին կետն է, փակիր գիծը" }
+        return points.count < 3 ? "Գնա հաջորդ անկյունին" : "Շարունակիր, վերջում վերադարձիր առաջին կետին"
+    }
+
+    /// Publishing only real changes keeps the interface light at 60 frames a second.
+    private func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<MeasureController, Value>, _ value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+
+    // MARK: Drawing
+
+    private var segments: [(SIMD3<Float>, SIMD3<Float>)] {
+        var list = zip(points, points.dropFirst()).map { ($0, $1) }
+        if closed, let first = points.first, let last = points.last { list.append((last, first)) }
+        return list
+    }
+
+    private func redraw() {
+        drawn.children.removeAll()
+        for point in points {
+            let dot = Self.dotEntity()
+            dot.position = point
+            drawn.addChild(dot)
+        }
+        for (a, b) in segments {
+            let line = Self.lineEntity()
+            Self.stretch(line, from: a, to: b)
+            drawn.addChild(line)
+        }
+    }
+
+    private func updateTags() {
+        var list: [Tag] = []
+        for (index, segment) in segments.enumerated() {
+            if let place = screen((segment.0 + segment.1) / 2) {
+                list.append(Tag(id: index, text: Self.text(simd_distance(segment.0, segment.1)), position: place))
+            }
+        }
+        for index in points.indices {
+            let hasBefore = index > 0 || closed, hasAfter = index < points.count - 1 || closed
+            guard hasBefore, hasAfter, let place = screen(points[index]) else { continue }
+            let before = simd_normalize(points[(index + points.count - 1) % points.count] - points[index])
+            let after = simd_normalize(points[(index + 1) % points.count] - points[index])
+            let angle = acos(min(max(simd_dot(before, after), -1), 1)) * 180 / .pi
+            list.append(Tag(id: 1000 + index, text: String(format: "%.1f°", angle),
+                            position: CGPoint(x: place.x, y: place.y - 22), isAngle: true))
+        }
+        if !(list.isEmpty && tags.isEmpty) { tags = list }
+    }
+
+    /// Screen position, or nil when the point is behind the camera.
+    private func screen(_ point: SIMD3<Float>) -> CGPoint? {
+        let camera = arView.cameraTransform
+        guard simd_dot(point - camera.translation, camera.rotation.act(SIMD3(0, 0, -1))) > 0.05 else { return nil }
+        return arView.project(point)
+    }
+
+    private static func text(_ metres: Float) -> String {
+        metres < 1 ? String(format: "%.1f սմ", metres * 100) : String(format: "%.2f մ", metres)
+    }
+
+    private static func lineEntity() -> ModelEntity {
+        ModelEntity(mesh: .generateBox(size: SIMD3(1, 0.006, 0.006)), materials: [UnlitMaterial(color: .systemOrange)])
+    }
+
+    private static func dotEntity() -> ModelEntity {
+        ModelEntity(mesh: .generateSphere(radius: 0.012), materials: [UnlitMaterial(color: .white)])
+    }
+
+    private static func stretch(_ line: Entity, from: SIMD3<Float>, to: SIMD3<Float>) {
+        let delta = to - from, size = simd_length(delta)
+        guard size > 0.0001 else { return }
+        line.position = (from + to) / 2
+        line.orientation = simd_quatf(from: SIMD3(1, 0, 0), to: delta / size)
+        line.scale = SIMD3(size, 1, 1)
+    }
+}
+#endif

@@ -28,6 +28,8 @@ struct ScanItem: Codable, Identifiable, Equatable {
     var measuredSize: ModelSize?
     /// Multiplier that makes the model match a size the user measured by hand.
     var correction: Float = 1
+    /// Hide the ragged edge at the bottom. Optional, because older scans were saved without it.
+    var cleanBase: Bool?
 
     var realSize: ModelSize? { measuredSize?.scaled(by: correction) }
 }
@@ -115,6 +117,24 @@ struct ScanLibrary {
             let count = photos.filter { $0.lowercased().hasSuffix(".heic") }.count
             return count >= Self.minimumPhotos ? PendingScan(id: id, photoCount: count) : nil
         }
+    }
+
+    // MARK: Floor plans: root/Plans/<id>.json
+
+    private var plansFolder: URL { root.appendingPathComponent("Plans", isDirectory: true) }
+    private func planURL(_ id: UUID) -> URL { plansFolder.appendingPathComponent(id.uuidString + ".json") }
+
+    func save(_ plan: FloorPlan) throws {
+        try files.createDirectory(at: plansFolder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(plan).write(to: planURL(plan.id), options: .atomic)
+    }
+
+    func deletePlan(_ id: UUID) throws { try files.removeItem(at: planURL(id)) }
+
+    func plans() -> [FloorPlan] {
+        ((try? files.contentsOfDirectory(at: plansFolder, includingPropertiesForKeys: nil)) ?? [])
+            .compactMap { try? JSONDecoder().decode(FloorPlan.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.createdAt > $1.createdAt }
     }
 
     private func ids(in directory: URL) -> [UUID] {

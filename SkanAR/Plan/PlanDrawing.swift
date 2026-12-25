@@ -1,0 +1,308 @@
+import UIKit
+
+/// Draws a floor plan into the current UIKit context. The screen, the PDF and the
+/// picture all use this one drawing, so they always match.
+struct PlanDrawing {
+    static let wallThickness = 0.1
+
+    let plan: FloorPlan
+    /// Points on the page for one metre.
+    let scale: CGFloat
+    let origin: CGPoint
+    var selected: UUID?
+    var dark = false
+
+    private var ink: UIColor { dark ? .white : .black }
+    private var paper: UIColor { dark ? UIColor(white: 0.07, alpha: 1) : .white }
+    private var fontSize: CGFloat { 10 }
+
+    /// Centres the plan in `area`, at the given scale or as large as fits.
+    init(plan: FloorPlan, area: CGRect, scale fixed: CGFloat? = nil, selected: UUID? = nil, dark: Bool = false) {
+        let bounds = Self.bounds(of: plan)
+        let fitting = min(area.width / max(bounds.width, 0.5), area.height / max(bounds.height, 0.5))
+        self.plan = plan
+        scale = fixed ?? fitting
+        origin = CGPoint(x: area.midX - bounds.midX * scale, y: area.midY - bounds.midY * scale)
+        self.selected = selected
+        self.dark = dark
+    }
+
+    static func bounds(of plan: FloorPlan) -> CGRect {
+        let points = plan.corners + plan.items.map(\.center)
+        guard let first = points.first else { return .zero }
+        var rect = CGRect(x: first.x, y: first.y, width: 0, height: 0)
+        for point in points { rect = rect.union(CGRect(x: point.x, y: point.y, width: 0, height: 0)) }
+        return rect.insetBy(dx: -wallThickness, dy: -wallThickness)
+    }
+
+    func page(_ point: PlanPoint) -> CGPoint {
+        CGPoint(x: origin.x + CGFloat(point.x) * scale, y: origin.y + CGFloat(point.y) * scale)
+    }
+
+    func wall(at point: CGPoint, reach: CGFloat = 28) -> UUID? {
+        let target = PlanPoint(x: Double((point.x - origin.x) / scale), y: Double((point.y - origin.y) / scale))
+        let distances = plan.walls.map { wall -> (UUID, Double) in
+            let (a, b) = plan.ends(wall)
+            let along = min(max((target - a).dot((b - a).unit), 0), (b - a).length)
+            return (wall.id, (a + (b - a).unit * along - target).length)
+        }
+        guard let best = distances.min(by: { $0.1 < $1.1 }), CGFloat(best.1) * scale < reach else { return nil }
+        return best.0
+    }
+
+    func draw() {
+        plan.items.forEach(drawItem)
+        drawWalls()
+        plan.openings.forEach(drawOpening)
+        plan.walls.forEach(drawDimension)
+        drawAngles()
+        if let area = plan.area { drawArea(area) }
+    }
+
+    // MARK: Parts
+
+    private func drawWalls() {
+        if let outer = plan.outerOutline(thickness: Self.wallThickness), let loop = plan.loop {
+            let path = polygon(outer)
+            path.append(polygon(loop.map { plan.corners[$0] }))
+            path.usesEvenOddFillRule = true
+            ink.setFill()
+            path.fill()
+        } else {
+            for wall in plan.walls { stroke(wall, colour: ink) }
+        }
+        if let selected, let wall = plan.walls.first(where: { $0.id == selected }) {
+            stroke(wall, colour: .systemOrange)
+        }
+    }
+
+    private func stroke(_ wall: PlanWall, colour: UIColor) {
+        let (a, b) = plan.ends(wall)
+        let shift = plan.loop == nil ? PlanPoint(x: 0, y: 0) : plan.outward(wall) * (Self.wallThickness / 2)
+        let path = UIBezierPath()
+        path.move(to: page(a + shift))
+        path.addLine(to: page(b + shift))
+        path.lineWidth = max(CGFloat(Self.wallThickness) * scale, 2)
+        path.lineCapStyle = plan.loop == nil ? .square : .butt
+        colour.setStroke()
+        path.stroke()
+    }
+
+    private func drawOpening(_ opening: PlanOpening) {
+        guard let wall = plan.walls.first(where: { $0.id == opening.wall }) else { return }
+        let (a, b) = plan.ends(wall)
+        let along = (b - a).unit, out = plan.outward(wall)
+        let closed = plan.loop != nil
+        let inner = closed ? out * 0 : out * (-Self.wallThickness / 2)
+        let from = a + along * opening.offset + inner, to = from + along * opening.width
+        let thick = out * Self.wallThickness
+
+        let gap = polygon([from, to, to + thick, from + thick])
+        paper.setFill()
+        gap.fill()
+        ink.setStroke()
+        switch opening.kind {
+        case .window:
+            gap.lineWidth = 0.8
+            gap.stroke()
+            line(from + thick * 0.5, to + thick * 0.5, width: 0.8)
+        case .door:
+            // Leaf opened inwards, with its swing.
+            let tip = from - out * opening.width
+            line(from, tip, width: 1.4)
+            let swing = UIBezierPath()
+            swing.move(to: page(tip))
+            for step in 1...16 {
+                let turn = Double(step) / 16 * .pi / 2
+                swing.addLine(to: page(from - out * (opening.width * cos(turn)) + along * (opening.width * sin(turn))))
+            }
+            swing.lineWidth = 0.6
+            swing.stroke()
+        case .passage:
+            break
+        }
+        line(from, from + thick, width: 0.8)
+        line(to, to + thick, width: 0.8)
+    }
+
+    private func drawItem(_ item: PlanItem) {
+        let shape = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map {
+            item.center + PlanPoint(x: $0.0 * item.width, y: $0.1 * item.depth).rotated(by: item.angle)
+        }
+        let path = polygon(shape)
+        ink.withAlphaComponent(0.06).setFill()
+        path.fill()
+        ink.withAlphaComponent(0.45).setStroke()
+        path.lineWidth = 0.7
+        path.stroke()
+        let room = CGFloat(max(item.width, item.depth)) * scale
+        let text = label(item.name, size: 7, colour: ink.withAlphaComponent(0.6))
+        if text.size().width < room { put(text, at: page(item.center), angle: 0) }
+    }
+
+    private func drawDimension(_ wall: PlanWall) {
+        let (a, b) = plan.ends(wall)
+        let out = plan.outward(wall)
+        let gap = Double(18 / scale) + Self.wallThickness
+        let from = a + out * gap, to = b + out * gap
+        let colour = wall.id == selected ? UIColor.systemOrange : ink.withAlphaComponent(0.7)
+        colour.setStroke()
+        line(from, to, width: 0.6)
+        for (corner, end) in [(a, from), (b, to)] {
+            line(corner + out * (Self.wallThickness + Double(4 / scale)), end + out * Double(4 / scale), width: 0.5)
+            // Slanted ticks, as on architectural drawings.
+            let tick = ((b - a).unit + out).unit * Double(3.5 / scale)
+            line(end - tick, end + tick, width: 1.1)
+        }
+        var angle = atan2(b.y - a.y, b.x - a.x)
+        if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle < -.pi / 2 + 0.01 { angle += .pi }
+        // Two decimals of a metre; the dot marks a length that was typed in by hand.
+        let text = String(format: "%.2f", plan.length(wall)) + (wall.exactLength == nil ? "" : " •")
+        put(label(text, size: fontSize, colour: colour.withAlphaComponent(1), bold: true),
+            at: page((from + to) * 0.5 + out * Double(9 / scale)), angle: CGFloat(angle))
+    }
+
+    private func drawAngles() {
+        guard let loop = plan.loop else { return }
+        let angles = plan.angles
+        for position in loop.indices {
+            guard let angle = angles[loop[position]] else { continue }
+            let here = plan.corners[loop[position]]
+            let before = (plan.corners[loop[(position + loop.count - 1) % loop.count]] - here).unit
+            let after = (plan.corners[loop[(position + 1) % loop.count]] - here).unit
+            var inside = (before + after).unit
+            if angle > 180 { inside = inside * -1 }
+            let square = abs(angle - 90) < 0.05 || abs(angle - 270) < 0.05
+            let text = square ? String(format: "%.0f°", angle) : String(format: "%.1f°", angle)
+            put(label(text, size: 7.5, colour: square ? ink.withAlphaComponent(0.5) : .systemRed),
+                at: page(here + inside * Double(20 / scale)), angle: 0)
+        }
+    }
+
+    private func drawArea(_ area: Double) {
+        guard let loop = plan.loop else { return }
+        let sum = loop.reduce(PlanPoint(x: 0, y: 0)) { $0 + plan.corners[$1] }
+        let middle = page(sum * (1 / Double(loop.count)))
+        let text = label(String(format: "%.2f մ²", area), size: 15, colour: ink, bold: true)
+        let size = text.size()
+        paper.withAlphaComponent(0.8).setFill()
+        UIBezierPath(roundedRect: CGRect(x: middle.x - size.width / 2 - 5, y: middle.y - size.height / 2 - 2,
+                                         width: size.width + 10, height: size.height + 4), cornerRadius: 5).fill()
+        put(text, at: middle, angle: 0)
+    }
+
+    // MARK: Tools
+
+    private func polygon(_ points: [PlanPoint]) -> UIBezierPath {
+        let path = UIBezierPath()
+        for (index, point) in points.enumerated() {
+            if index == 0 { path.move(to: page(point)) } else { path.addLine(to: page(point)) }
+        }
+        path.close()
+        return path
+    }
+
+    private func line(_ a: PlanPoint, _ b: PlanPoint, width: CGFloat) {
+        let path = UIBezierPath()
+        path.move(to: page(a))
+        path.addLine(to: page(b))
+        path.lineWidth = width
+        path.stroke()
+    }
+
+    private func label(_ text: String, size: CGFloat, colour: UIColor, bold: Bool = false) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular),
+            .foregroundColor: colour
+        ])
+    }
+
+    private func put(_ text: NSAttributedString, at point: CGPoint, angle: CGFloat) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        let size = text.size()
+        context.saveGState()
+        context.translateBy(x: point.x, y: point.y)
+        context.rotate(by: angle)
+        text.draw(at: CGPoint(x: -size.width / 2, y: -size.height / 2))
+        context.restoreGState()
+    }
+}
+
+/// Files made from a plan.
+enum PlanFiles {
+    /// A4 in PDF points.
+    private static let short: CGFloat = 595.28, long: CGFloat = 841.89
+    private static let pointsPerMetre: CGFloat = 72 / 0.0254
+
+    /// Prints true to scale: 1:50 on paper really is 1:50.
+    static func pdf(_ plan: FloorPlan) -> Data {
+        let bounds = PlanDrawing.bounds(of: plan)
+        let wide = bounds.width > bounds.height
+        let page = CGRect(x: 0, y: 0, width: wide ? long : short, height: wide ? short : long)
+        let area = CGRect(x: 70, y: 70, width: page.width - 140, height: page.height - 200)
+        let ratio = [10, 20, 25, 50, 75, 100, 150, 200, 250, 500, 1000].first {
+            let scale = pointsPerMetre / CGFloat($0)
+            return bounds.width * scale <= area.width && bounds.height * scale <= area.height
+        } ?? 2000
+        return UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+            context.beginPage()
+            PlanDrawing(plan: plan, area: area, scale: pointsPerMetre / CGFloat(ratio)).draw()
+            titleBlock(plan, ratio: ratio, page: page)
+        }
+    }
+
+    static func picture(_ plan: FloorPlan) -> Data? {
+        let page = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        return UIGraphicsImageRenderer(bounds: page, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(page)
+            PlanDrawing(plan: plan, area: page.insetBy(dx: 80, dy: 80)).draw()
+        }.pngData()
+    }
+
+    private static func titleBlock(_ plan: FloorPlan, ratio: Int, page: CGRect) {
+        let box = CGRect(x: 40, y: page.height - 96, width: page.width - 80, height: 56)
+        UIColor.black.setStroke()
+        let frame = UIBezierPath(rect: box)
+        frame.lineWidth = 0.8
+        frame.stroke()
+        var cells = [("Անվանում", plan.name), ("Մասշտաբ", "1:\(ratio)")]
+        if let area = plan.area { cells.append(("Մակերես", String(format: "%.2f մ²", area))) }
+        cells.append(("Պարագիծ", String(format: "%.2f մ", plan.perimeter)))
+        cells.append(("Բարձրություն", String(format: "%.2f մ", plan.height)))
+        cells.append(("Ամսաթիվ", plan.createdAt.formatted(date: .numeric, time: .omitted)))
+        // The name gets a double-width cell.
+        let unit = box.width / CGFloat(cells.count + 1)
+        var x = box.minX
+        for (index, cell) in cells.enumerated() {
+            let width = index == 0 ? unit * 2 : unit
+            let inner = CGRect(x: x + 8, y: box.minY + 10, width: width - 12, height: 40)
+            (cell.0 as NSString).draw(in: inner, withAttributes: [
+                .font: UIFont.systemFont(ofSize: 7), .foregroundColor: UIColor.darkGray])
+            (cell.1 as NSString).draw(
+                with: inner.offsetBy(dx: 0, dy: 13), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: UIColor.black],
+                context: nil)
+            x += width
+            if index < cells.count - 1 {
+                let divider = UIBezierPath()
+                divider.move(to: CGPoint(x: x, y: box.minY))
+                divider.addLine(to: CGPoint(x: x, y: box.maxY))
+                divider.lineWidth = 0.5
+                divider.stroke()
+            }
+        }
+    }
+
+    /// Writes a file with a readable name for sharing.
+    static func write(_ data: Data, plan: FloorPlan, type: String) throws -> URL {
+        let safe = plan.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(plan.id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(safe + "." + type)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+}

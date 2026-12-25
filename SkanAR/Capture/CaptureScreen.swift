@@ -1,14 +1,25 @@
 import RealityKit
 import SwiftUI
 
+#if targetEnvironment(simulator)
+enum CaptureFlow { static let isSupported = true }
+struct CaptureScreen: View {
+    let library: ScanLibrary
+    let quality: ScanQuality
+    var resume: PendingScan?
+    let onDone: (ScanItem) -> Void
+    var body: some View { Color.black }
+}
+#else
+
 struct CaptureScreen: View {
     @EnvironmentObject private var store: ScanStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var flow: CaptureFlow
     private let onDone: (ScanItem) -> Void
 
-    init(library: ScanLibrary, resume: PendingScan? = nil, onDone: @escaping (ScanItem) -> Void) {
-        _flow = StateObject(wrappedValue: CaptureFlow(library: library, resume: resume))
+    init(library: ScanLibrary, quality: ScanQuality, resume: PendingScan? = nil, onDone: @escaping (ScanItem) -> Void) {
+        _flow = StateObject(wrappedValue: CaptureFlow(library: library, quality: quality, resume: resume))
         self.onDone = onDone
     }
 
@@ -85,26 +96,56 @@ struct CaptureScreen: View {
 
     private var shootingControls: some View {
         VStack(spacing: 12) {
-            message("Դանդաղ պտտվիր առարկայի շուրջը")
-            if flow.canFinish {
-                sideButton("Ավարտել հիմա", icon: "checkmark", action: flow.finishShooting)
+            message(passAdvice)
+            HStack {
+                if flow.canFinish {
+                    sideButton("Ավարտել", icon: "checkmark", action: flow.finishShooting)
+                }
+                Button(action: flow.shoot) {
+                    Image(systemName: "camera.fill").font(.title2).padding(8)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+                .disabled(!flow.canShoot).accessibilityLabel("Նկարել հիմա")
             }
+        }
+    }
+
+    /// The low pass is what gives a clean bottom edge.
+    private var passAdvice: String {
+        switch flow.pass {
+        case 1: "Պտտվիր շուրջը։ Որ արագ լինի, ինքդ էլ սեղմիր կոճակը"
+        case 2: "Հեռախոսը իջեցրու ցածր, որ տակի եզրը երևա"
+        default: "Հիմա բարձրացրու ու նկարիր վերևից"
         }
     }
 
     private var passMenu: some View {
         VStack(spacing: 10) {
-            Text("Շրջանը պատրաստ է").font(.headline)
-            Text("Լավ որակի համար արա 3 շրջան՝ տարբեր բարձրություններից։")
-                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            mainButton("Եվս մեկ շրջան", icon: "arrow.triangle.2.circlepath", action: flow.anotherPass)
-            if flow.canFlip {
-                sideButton("Շրջել և սկանել տակը", icon: "arrow.up.arrow.down", action: flow.flipped)
+            Text("\(flow.pass)-րդ շրջանը պատրաստ է").font(.headline)
+            Text(nextPassText).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if flow.pass < 3 {
+                mainButton("Հաջորդ շրջանը", icon: "arrow.triangle.2.circlepath", action: flow.anotherPass)
+                if flow.canFlip { flipButton }
+                sideButton("Ավարտել և սարքել 3D", icon: "cube", action: flow.finishShooting)
+            } else {
+                mainButton("Սարքել 3D", icon: "cube", action: flow.finishShooting)
+                if flow.canFlip { flipButton }
             }
-            sideButton("Ավարտել և սարքել 3D", icon: "cube", action: flow.finishShooting)
         }
         .padding()
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private var flipButton: some View {
+        sideButton("Շրջել և սկանել տակը", icon: "arrow.up.arrow.down", action: flow.flipped)
+    }
+
+    private var nextPassText: String {
+        switch flow.pass {
+        case 1: "Հաջորդը՝ ցածրից, սեղանի մակարդակին մոտ։ Դրանով տակի եզրը մաքուր կստացվի։"
+        case 2: "Հաջորդը՝ վերևից, մոտ 45° անկյան տակ։"
+        default: "Բոլոր կողմերը կան։ Կարող ես սարքել մոդելը։"
+        }
     }
 
     private func building(_ fraction: Double) -> some View {
@@ -112,7 +153,14 @@ struct CaptureScreen: View {
             Image(systemName: "cube.transparent").font(.system(size: 56))
             Text("Սարքում եմ 3D մոդելը").font(.headline)
             ProgressView(value: min(max(fraction, 0), 1))
-            Text("\(Int(fraction * 100))%").monospacedDigit()
+            HStack {
+                Text("\(Int(fraction * 100))%")
+                if let time = flow.remaining, time > 1 {
+                    Text("մնաց մոտ \(Duration.seconds(time.rounded()).formatted(.time(pattern: .minuteSecond)))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit()
             Text("Հավելվածը բաց պահիր։ Փակելու դեպքում նկարները կմնան, ու կշարունակես հետո։")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -154,3 +202,4 @@ struct CaptureScreen: View {
             .buttonStyle(.bordered).controlSize(.large).tint(.white)
     }
 }
+#endif

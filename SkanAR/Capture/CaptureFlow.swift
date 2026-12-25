@@ -1,6 +1,10 @@
 import RealityKit
 import SwiftUI
 
+/// Fast: one walk around, then straight to 3D. Best: three heights and the underside.
+enum ScanQuality { case fast, best }
+
+#if !targetEnvironment(simulator)
 /// Drives one scan: aim → box → photos → 3D model.
 @MainActor
 final class CaptureFlow: ObservableObject {
@@ -21,6 +25,9 @@ final class CaptureFlow: ObservableObject {
     @Published private(set) var hint: String?
     @Published private(set) var canFlip = true
     @Published private(set) var passCompleted = false
+    @Published private(set) var pass = 1
+    @Published private(set) var canShoot = false
+    @Published private(set) var remaining: TimeInterval?
 
     static var isSupported: Bool {
         ObjectCaptureSession.isSupported && PhotogrammetrySession.isSupported
@@ -28,6 +35,7 @@ final class CaptureFlow: ObservableObject {
 
     var canFinish: Bool { photoCount >= ScanLibrary.minimumPhotos }
 
+    let quality: ScanQuality
     private let id: UUID
     private let library: ScanLibrary
     private let resuming: Bool
@@ -36,7 +44,8 @@ final class CaptureFlow: ObservableObject {
     private var watchers: [Task<Void, Never>] = []
     private var builder: Task<Void, Never>?
 
-    init(library: ScanLibrary, resume scan: PendingScan? = nil) {
+    init(library: ScanLibrary, quality: ScanQuality, resume scan: PendingScan? = nil) {
+        self.quality = quality
         self.library = library
         id = scan?.id ?? UUID()
         resuming = scan != nil
@@ -80,8 +89,11 @@ final class CaptureFlow: ObservableObject {
             },
             Task { [weak self] in
                 for await completed in session.userCompletedScanPassUpdates {
-                    self?.passCompleted = completed
+                    self?.handlePass(completed)
                 }
+            },
+            Task { [weak self] in
+                for await ready in session.canRequestImageCaptureUpdates { self?.canShoot = ready }
             }
         ]
     }
@@ -120,6 +132,17 @@ final class CaptureFlow: ObservableObject {
         hint = messages.first { feedback.contains($0.0) }?.1
     }
 
+    private func handlePass(_ completed: Bool) {
+        if completed && quality == .fast && canFinish {
+            finishShooting()
+        } else {
+            passCompleted = completed
+        }
+    }
+
+    /// Takes a photo now instead of waiting for the automatic one.
+    func shoot() { session?.requestImageCapture() }
+
     func selectObject() {
         guard let session else { return }
         if !session.startDetecting() {
@@ -132,6 +155,7 @@ final class CaptureFlow: ObservableObject {
 
     func anotherPass() {
         passCompleted = false
+        pass += 1
         session?.beginNewScanPass()
     }
 
@@ -178,6 +202,7 @@ final class CaptureFlow: ObservableObject {
                 if Task.isCancelled { return }
                 switch output {
                 case .requestProgress(_, let fraction): phase = .building(fraction)
+                case .requestProgressInfo(_, let info): remaining = info.estimatedRemainingTime
                 case .requestError(_, let error): throw error
                 case .processingComplete: break outputs
                 case .processingCancelled: return
@@ -216,3 +241,4 @@ final class CaptureFlow: ObservableObject {
         }
     }
 }
+#endif

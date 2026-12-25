@@ -1,52 +1,7 @@
+#if !targetEnvironment(simulator)
 import ARKit
 import RealityKit
 import SwiftUI
-
-/// One placed object. The origin is the middle of its base, so it stands on
-/// surfaces and grows upwards from the floor when it is enlarged.
-@MainActor
-final class PlacedObject {
-    let item: ScanItem
-    let root = Entity()
-    let baseSize: ModelSize
-    private let marker: ModelEntity
-
-    /// 1 = real size.
-    var scale: Float = 1 {
-        didSet { root.scale = SIMD3(repeating: scale) }
-    }
-
-    init(item: ScanItem, model: ModelEntity) {
-        self.item = item
-        model.scale *= item.correction
-        let bounds = model.visualBounds(relativeTo: nil)
-        model.position -= SIMD3(bounds.center.x, bounds.min.y, bounds.center.z)
-        model.generateCollisionShapes(recursive: true)
-        baseSize = ModelSize(
-            width: bounds.extents.x, height: bounds.extents.y, depth: bounds.extents.z)
-
-        let side = max(bounds.extents.x, bounds.extents.z) * 1.25
-        marker = ModelEntity(
-            mesh: .generatePlane(width: side, depth: side, cornerRadius: side / 2),
-            materials: [UnlitMaterial(color: UIColor.systemOrange.withAlphaComponent(0.35))])
-        marker.position.y = 0.002
-        marker.isEnabled = false
-
-        root.addChild(model)
-        root.addChild(marker)
-    }
-
-    func setSelected(_ selected: Bool) { marker.isEnabled = selected }
-
-    func contains(_ entity: Entity) -> Bool {
-        var current: Entity? = entity
-        while let step = current {
-            if step === root { return true }
-            current = step.parent
-        }
-        return false
-    }
-}
 
 @MainActor
 final class PlacementController: NSObject, ObservableObject, UIGestureRecognizerDelegate {
@@ -58,13 +13,17 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
     @Published private(set) var selectedSize: ModelSize?
     @Published private(set) var notice: String?
     @Published var occlusion = true { didSet { applyOcclusion() } }
+    /// Scans often come out darker than the real thing, so start slightly brighter.
+    @Published var brightness: Float = 0.6 {
+        didSet { arView.environment.lighting.intensityExponent = brightness }
+    }
     /// The model that the next tap on an empty surface places.
     @Published var current: ScanItem
 
     private let library: ScanLibrary
     private let world = AnchorEntity(world: SIMD3<Float>.zero)
     private var objects: [PlacedObject] = []
-    private var templates: [UUID: ModelEntity] = [:]
+    private var templates: [UUID: ObjectTemplate] = [:]
     private var loading: Set<UUID> = []
     private var dragOffset = CGPoint.zero
     private var noticeTask: Task<Void, Never>?
@@ -98,6 +57,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
         }
         arView.session.run(configuration)
         applyOcclusion()
+        arView.environment.lighting.intensityExponent = brightness
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
@@ -168,7 +128,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
     ) {
         withTemplate(for: item) { [weak self] template in
             guard let self else { return }
-            let object = PlacedObject(item: item, model: template.clone(recursive: true))
+            let object = PlacedObject(item: item, template: template)
             object.root.position = position
             object.root.orientation = orientation
             object.scale = scale
@@ -183,7 +143,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
         }
     }
 
-    private func withTemplate(for item: ScanItem, use: @escaping (ModelEntity) -> Void) {
+    private func withTemplate(for item: ScanItem, use: @escaping (ObjectTemplate) -> Void) {
         if let ready = templates[item.id] { return use(ready) }
         // Taps while the model is still loading would place it several times.
         guard loading.insert(item.id).inserted else { return }
@@ -193,9 +153,10 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
             defer { self.loading.remove(item.id) }
             do {
                 let model = try await ModelEntity(contentsOf: self.library.modelURL(item.id))
-                self.templates[item.id] = model
+                let template = await ObjectTemplate(model: model)
+                self.templates[item.id] = template
                 self.notice = nil
-                use(model)
+                use(template)
             } catch {
                 self.show("Մոդելը չբացվեց. \(error.localizedDescription)")
             }
@@ -312,3 +273,4 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
         gesture.rotation = 0
     }
 }
+#endif

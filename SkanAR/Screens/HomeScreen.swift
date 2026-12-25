@@ -1,0 +1,293 @@
+import QuickLookThumbnailing
+import SwiftUI
+
+struct HomeScreen: View {
+    private enum Tool: Identifiable {
+        case object(ScanQuality)
+        case resume(PendingScan)
+        case room
+        case outline
+        case ruler
+
+        var id: String {
+            switch self {
+            case .object: "object"
+            case .resume(let scan): scan.id.uuidString
+            case .room: "room"
+            case .outline: "outline"
+            case .ruler: "ruler"
+            }
+        }
+    }
+
+    private enum Place: Hashable {
+        case scan(UUID)
+        case plan(UUID)
+    }
+
+    @EnvironmentObject private var store: ScanStore
+    @State private var path: [Place] = []
+    @State private var tool: Tool?
+    @State private var choosingQuality = false
+
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    menu
+                    ForEach(store.pending) { scan in pendingRow(scan) }
+                    if !store.plans.isEmpty { section("Հատակագծեր") { plans } }
+                    if !store.items.isEmpty { section("3D առարկաներ") { scans } }
+                }
+                .padding()
+            }
+            .navigationTitle("Ի՞նչ ենք անում")
+            .navigationDestination(for: Place.self, destination: destination)
+        }
+        .sheet(isPresented: $choosingQuality) {
+            QualitySheet { quality in
+                choosingQuality = false
+                // The sheet has to be gone before the full-screen camera can open.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    tool = .object(quality)
+                }
+            }
+        }
+        .fullScreenCover(item: $tool, content: screen)
+        .alert("Սխալ", isPresented: errorShown) {
+            Button("Լավ", role: .cancel) {}
+        } message: {
+            Text(store.errorText ?? "")
+        }
+    }
+
+    // MARK: Menu
+
+    private var menu: some View {
+        VStack(spacing: 14) {
+            MenuCard(title: "Առարկայի 3D սկան", detail: "Կոշիկ, աթոռ, արձանիկ՝ իրական չափով",
+                     icon: "cube.transparent", colours: [Color(red: 0.86, green: 0.33, blue: 0.06), Color(red: 0.62, green: 0.14, blue: 0.1)],
+                     isLarge: true) { choosingQuality = true }
+                .disabled(!CaptureFlow.isSupported)
+            MenuCard(title: "Սենյակի հատակագիծ", detail: "Պատերը, դռներն ու պատուհանները չափվում են ինքնուրույն",
+                     icon: "square.split.bottomrightquarter", colours: [Color(red: 0.1, green: 0.36, blue: 0.62), Color(red: 0.06, green: 0.2, blue: 0.42)],
+                     isLarge: true) { tool = .room }
+                .disabled(!RoomScanScreen.isSupported)
+            HStack(spacing: 14) {
+                MenuCard(title: "Գծել կետերով", detail: "Անկյուն առ անկյուն",
+                         icon: "point.topleft.down.to.point.bottomright.curvepath",
+                         colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)]) { tool = .outline }
+                MenuCard(title: "Քանոն", detail: "Երկարություն, անկյուն",
+                         icon: "ruler", colours: [Color(red: 0.36, green: 0.27, blue: 0.56), Color(red: 0.22, green: 0.15, blue: 0.38)]) { tool = .ruler }
+            }
+        }
+    }
+
+    @ViewBuilder private func screen(_ tool: Tool) -> some View {
+        switch tool {
+        case .object(let quality):
+            CaptureScreen(library: store.library, quality: quality) { path = [.scan($0.id)] }
+        case .resume(let scan):
+            CaptureScreen(library: store.library, quality: .best, resume: scan) { path = [.scan($0.id)] }
+        case .room:
+            RoomScanScreen(onDone: open)
+        case .outline:
+            MeasureScreen(mode: .outline, onDone: open)
+        case .ruler:
+            MeasureScreen(mode: .ruler) { _ in }
+        }
+    }
+
+    private func open(_ plan: FloorPlan) {
+        store.save(plan)
+        path = [.plan(plan.id)]
+    }
+
+    @ViewBuilder private func destination(_ place: Place) -> some View {
+        switch place {
+        case .scan(let id):
+            if let item = store.items.first(where: { $0.id == id }) { DetailScreen(item: item) }
+        case .plan(let id):
+            if let plan = store.plans.first(where: { $0.id == id }) { PlanScreen(plan: plan) }
+        }
+    }
+
+    private var errorShown: Binding<Bool> {
+        Binding(get: { store.errorText != nil }, set: { if !$0 { store.errorText = nil } })
+    }
+
+    // MARK: Saved work
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.title3.bold()).padding(.top, 10)
+            content()
+        }
+    }
+
+    private var plans: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(store.plans) { plan in
+                NavigationLink(value: Place.plan(plan.id)) {
+                    card(plan.name, detail: plan.area.map { String(format: "%.2f մ²", $0) } ?? "Բաց գիծ") {
+                        PlanThumbnail(plan: plan)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var scans: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(store.items) { item in
+                NavigationLink(value: Place.scan(item.id)) {
+                    card(item.name, detail: item.realSize?.label ?? " ") {
+                        Thumbnail(url: store.library.modelURL(item.id))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func card(_ name: String, detail: String, @ViewBuilder picture: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            picture()
+                .aspectRatio(1, contentMode: .fit)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+            Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private func pendingRow(_ scan: PendingScan) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text("Անավարտ սկան").font(.headline)
+                Text("\(scan.photoCount) նկար").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Սարքել 3D") { tool = .resume(scan) }.buttonStyle(.borderedProminent)
+            Button(role: .destructive) { store.discard(scan) } label: { Image(systemName: "trash") }
+                .buttonStyle(.bordered).accessibilityLabel("Ջնջել նկարները")
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct MenuCard: View {
+    let title: String
+    let detail: String
+    let icon: String
+    let colours: [Color]
+    var isLarge = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: icon).font(.system(size: isLarge ? 34 : 26, weight: .medium))
+                Spacer(minLength: isLarge ? 18 : 14)
+                Text(title).font(isLarge ? .title2.bold() : .headline)
+                Text(isEnabled ? detail : "Պետք է LiDAR-ով iPhone Pro").font(isLarge ? .subheadline : .caption).opacity(0.85)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: isLarge ? 118 : 104, alignment: .leading)
+            .padding(18)
+            .foregroundStyle(.white)
+            .background(LinearGradient(colors: colours, startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 24))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+struct QualitySheet: View {
+    let onPick: (ScanQuality) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Ինչպե՞ս սկանավորենք").font(.title2.bold())
+            option("Արագ", "1 շրջան, ու միանգամից 3D", "hare", .fast)
+            option("Որակյալ", "3 շրջան՝ մեջտեղից, ցածրից, վերևից", "sparkles", .best)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Որ լավ ստացվի").font(.headline)
+                Label("Փայլուն սեղանին թերթ կամ գործվածք փռիր", systemImage: "newspaper")
+                Label("Լույսը փափուկ լինի, առանց փայլի", systemImage: "lightbulb")
+                Label("Շուրջը ազատ տեղ թող, որ պտտվես", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .font(.subheadline).padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func option(_ title: String, _ detail: String, _ icon: String, _ quality: ScanQuality) -> some View {
+        Button { onPick(quality) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).frame(width: 36).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Bare walls without numbers, readable at a small size.
+private struct PlanThumbnail: View {
+    let plan: FloorPlan
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = PlanDrawing.bounds(of: plan)
+            let area = CGRect(origin: .zero, size: size).insetBy(dx: 22, dy: 22)
+            let scale = min(area.width / max(bounds.width, 0.5), area.height / max(bounds.height, 0.5))
+            var path = Path()
+            for wall in plan.walls {
+                for (index, corner) in [wall.start, wall.end].enumerated() {
+                    let point = CGPoint(x: area.midX + (plan.corners[corner].x - bounds.midX) * scale,
+                                        y: area.midY + (plan.corners[corner].y - bounds.midY) * scale)
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+            }
+            context.stroke(path, with: .color(.primary), style: StrokeStyle(lineWidth: 4, lineCap: .square))
+        }
+    }
+}
+
+private struct Thumbnail: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().padding(8)
+            } else {
+                Image(systemName: "cube").font(.largeTitle).foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: url) {
+            let request = QLThumbnailGenerator.Request(
+                fileAt: url, size: CGSize(width: 220, height: 220), scale: 3,
+                representationTypes: .thumbnail)
+            image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage
+        }
+    }
+}

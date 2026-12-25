@@ -1,6 +1,14 @@
 import RealityKit
 import SwiftUI
 
+#if targetEnvironment(simulator)
+struct PlacementScreen: View {
+    let library: ScanLibrary
+    let item: ScanItem
+    var body: some View { Color.black }
+}
+#else
+
 private struct ARContainer: UIViewRepresentable {
     let controller: PlacementController
     func makeUIView(context: Context) -> ARView { controller.arView }
@@ -11,6 +19,7 @@ struct PlacementScreen: View {
     @EnvironmentObject private var store: ScanStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller: PlacementController
+    @State private var showLight = false
 
     init(library: ScanLibrary, item: ScanItem) {
         _controller = StateObject(wrappedValue: PlacementController(library: library, item: item))
@@ -23,6 +32,7 @@ struct PlacementScreen: View {
                 topBar
                 if let notice = controller.notice { pill(notice) }
                 Spacer()
+                if showLight { lightPanel }
                 if controller.hasSelection {
                     selectionPanel
                 } else {
@@ -40,6 +50,7 @@ struct PlacementScreen: View {
             round("xmark", label: "Փակել") { dismiss() }
             Spacer()
             modelMenu
+            round("sun.max", label: "Լույս") { showLight.toggle() }
             round(controller.occlusion ? "square.on.square.dashed" : "square.on.square",
                   label: "Թաքցնել իրական իրերի հետևում") { controller.occlusion.toggle() }
             round("camera", label: "Լուսանկարել", action: controller.takePhoto)
@@ -58,6 +69,16 @@ struct PlacementScreen: View {
             circle("arrow.left.arrow.right")
         }
         .accessibilityLabel("Փոխարինել մոդելը")
+    }
+
+    private var lightPanel: some View {
+        HStack {
+            Image(systemName: "sun.min")
+            Slider(value: $controller.brightness, in: -1.5...2.5)
+            Image(systemName: "sun.max.fill")
+        }
+        .padding().background(.regularMaterial, in: Capsule())
+        .accessibilityElement(children: .contain).accessibilityLabel("Մոդելի լույսը")
     }
 
     private var selectionPanel: some View {
@@ -109,3 +130,4 @@ struct PlacementScreen: View {
         .buttonStyle(.bordered).accessibilityLabel(label)
     }
 }
+#endif

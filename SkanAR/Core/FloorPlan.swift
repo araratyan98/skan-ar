@@ -1,0 +1,185 @@
+import Foundation
+
+/// A point on the floor seen from above, in metres. `y` grows downwards, as on paper.
+struct PlanPoint: Codable, Equatable {
+    var x: Double
+    var y: Double
+
+    static func + (a: PlanPoint, b: PlanPoint) -> PlanPoint { PlanPoint(x: a.x + b.x, y: a.y + b.y) }
+    static func - (a: PlanPoint, b: PlanPoint) -> PlanPoint { PlanPoint(x: a.x - b.x, y: a.y - b.y) }
+    static func * (a: PlanPoint, k: Double) -> PlanPoint { PlanPoint(x: a.x * k, y: a.y * k) }
+    var length: Double { (x * x + y * y).squareRoot() }
+    var unit: PlanPoint { length > 0 ? self * (1 / length) : PlanPoint(x: 1, y: 0) }
+    func dot(_ other: PlanPoint) -> Double { x * other.x + y * other.y }
+    func cross(_ other: PlanPoint) -> Double { x * other.y - y * other.x }
+    func rotated(by angle: Double) -> PlanPoint {
+        PlanPoint(x: x * cos(angle) - y * sin(angle), y: x * sin(angle) + y * cos(angle))
+    }
+}
+
+struct PlanWall: Codable, Equatable, Identifiable {
+    var id = UUID()
+    /// Indices into `FloorPlan.corners`.
+    var start: Int
+    var end: Int
+    /// A length typed in by the user (laser meter, tape). Corrections must keep it.
+    var exactLength: Double?
+}
+
+struct PlanOpening: Codable, Equatable, Identifiable {
+    enum Kind: String, Codable, CaseIterable { case door, window, passage }
+    var id = UUID()
+    var kind: Kind
+    var wall: UUID
+    /// Distance from the wall's start corner to the near edge.
+    var offset: Double
+    var width: Double
+    var height: Double
+    /// Height of the lower edge above the floor.
+    var sill: Double
+}
+
+struct PlanItem: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var center: PlanPoint
+    var width: Double
+    var depth: Double
+    var height: Double
+    var angle: Double
+}
+
+/// A solid part of a wall, left over after cutting out doors and windows.
+struct WallPiece: Equatable {
+    var offset: Double
+    var width: Double
+    var bottom: Double
+    var height: Double
+}
+
+struct FloorPlan: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var createdAt = Date()
+    var corners: [PlanPoint]
+    var walls: [PlanWall]
+    var openings: [PlanOpening] = []
+    var items: [PlanItem] = []
+    /// Ceiling height.
+    var height: Double
+    var isSquared = false
+
+    func index(of wall: UUID) -> Int? { walls.firstIndex { $0.id == wall } }
+    func ends(_ wall: PlanWall) -> (PlanPoint, PlanPoint) { (corners[wall.start], corners[wall.end]) }
+    func length(_ wall: PlanWall) -> Double { (corners[wall.end] - corners[wall.start]).length }
+
+    /// Corner indices in walking order when the walls form exactly one closed outline.
+    var loop: [Int]? {
+        guard walls.count >= 3, walls.count == corners.count else { return nil }
+        var neighbours: [Int: [Int]] = [:]
+        for wall in walls {
+            neighbours[wall.start, default: []].append(wall.end)
+            neighbours[wall.end, default: []].append(wall.start)
+        }
+        guard neighbours.count == corners.count, neighbours.values.allSatisfy({ $0.count == 2 }) else { return nil }
+        var order = [walls[0].start], next = walls[0].end
+        while next != order[0] {
+            guard let options = neighbours[next], order.count < corners.count else { return nil }
+            let previous = order[order.count - 1]
+            order.append(next)
+            next = options[0] == previous ? options[1] : options[0]
+        }
+        return order.count == corners.count ? order : nil
+    }
+
+    private func signedArea(_ order: [Int]) -> Double {
+        var sum = 0.0
+        for position in order.indices {
+            sum += corners[order[position]].cross(corners[order[(position + 1) % order.count]])
+        }
+        return sum / 2
+    }
+
+    /// Floor area in square metres; nil while the outline is open.
+    var area: Double? { loop.map { abs(signedArea($0)) } }
+    var perimeter: Double { walls.reduce(0) { $0 + length($1) } }
+
+    /// Interior angle in degrees at each corner of the closed outline.
+    var angles: [Int: Double] {
+        guard let loop else { return [:] }
+        let clockwise = signedArea(loop) > 0
+        var result: [Int: Double] = [:]
+        for position in loop.indices {
+            let here = corners[loop[position]]
+            let before = corners[loop[(position + loop.count - 1) % loop.count]] - here
+            let after = corners[loop[(position + 1) % loop.count]] - here
+            var angle = atan2(after.cross(before), after.dot(before)) * 180 / .pi
+            if !clockwise { angle = -angle }
+            result[loop[position]] = angle < 0 ? angle + 360 : angle
+        }
+        return result
+    }
+
+    /// Unit vector that points out of the room, for wall thickness and dimension lines.
+    func outward(_ wall: PlanWall) -> PlanPoint {
+        let (a, b) = ends(wall)
+        let along = (b - a).unit
+        let normal = PlanPoint(x: along.y, y: -along.x)
+        if let loop, let position = loop.firstIndex(of: wall.start) {
+            let forward = loop[(position + 1) % loop.count] == wall.end
+            return (signedArea(loop) > 0) == forward ? normal : normal * -1
+        }
+        let middle = (a + b) * 0.5
+        let centre = corners.reduce(PlanPoint(x: 0, y: 0), +) * (1 / Double(max(corners.count, 1)))
+        return (middle - centre).dot(normal) >= 0 ? normal : normal * -1
+    }
+
+    /// The closed outline moved outwards by a wall thickness, with sharp corners.
+    func outerOutline(thickness: Double) -> [PlanPoint]? {
+        guard let loop else { return nil }
+        let clockwise = signedArea(loop) > 0
+        return loop.indices.map { position in
+            let here = corners[loop[position]]
+            let before = (here - corners[loop[(position + loop.count - 1) % loop.count]]).unit
+            let after = (corners[loop[(position + 1) % loop.count]] - here).unit
+            let side = clockwise ? 1.0 : -1.0
+            let first = PlanPoint(x: before.y, y: -before.x) * side
+            let second = PlanPoint(x: after.y, y: -after.x) * side
+            let sum = first + second
+            // Limits the spike on very sharp corners.
+            let stretch = max(sum.dot(sum) / 2, 0.25)
+            return here + sum * (thickness / stretch)
+        }
+    }
+
+    func openings(on wall: UUID) -> [PlanOpening] {
+        openings.filter { $0.wall == wall }.sorted { $0.offset < $1.offset }
+    }
+
+    func pieces(of wall: PlanWall) -> [WallPiece] {
+        let total = length(wall)
+        var result: [WallPiece] = []
+        var cursor = 0.0
+        for opening in openings(on: wall.id) {
+            let from = max(opening.offset, cursor), to = min(opening.offset + opening.width, total)
+            guard to > from else { continue }
+            if from > cursor { result.append(WallPiece(offset: cursor, width: from - cursor, bottom: 0, height: height)) }
+            let sill = min(max(opening.sill, 0), height), top = min(sill + opening.height, height)
+            if sill > 0 { result.append(WallPiece(offset: from, width: to - from, bottom: 0, height: sill)) }
+            if top < height { result.append(WallPiece(offset: from, width: to - from, bottom: top, height: height - top)) }
+            cursor = to
+        }
+        if cursor < total { result.append(WallPiece(offset: cursor, width: total - cursor, bottom: 0, height: height)) }
+        return result
+    }
+
+    /// Doors and windows never hang over the end of their wall.
+    mutating func clampOpenings() {
+        for index in openings.indices {
+            guard let wall = walls.first(where: { $0.id == openings[index].wall }) else { continue }
+            let total = length(wall)
+            openings[index].width = min(openings[index].width, total)
+            openings[index].offset = min(max(openings[index].offset, 0), total - openings[index].width)
+        }
+    }
+}
