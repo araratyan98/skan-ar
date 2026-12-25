@@ -30,8 +30,8 @@ struct SpaceScreen: View {
         self.dots = dots
         _space = State(initialValue: space)
         _tab = State(initialValue: tab)
-        _cutX = State(initialValue: ((space.xs.first ?? 0) + (space.xs.last ?? 0)) / 2)
-        _cutZ = State(initialValue: ((space.zs.first ?? 0) + (space.zs.last ?? 0)) / 2)
+        _cutX = State(initialValue: space.usualCut(across: .x))
+        _cutZ = State(initialValue: space.usualCut(across: .z))
     }
 
     var body: some View {

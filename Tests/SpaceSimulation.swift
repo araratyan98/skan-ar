@@ -124,6 +124,11 @@ func testSpaces(_ check: (Bool, String) -> Void) throws {
     withTable.keepsLow = true
     check(near(model.volume - withTable.volume, 0.6 * 1.5 * 0.9, 0.12), "cupboard is found, and hidden unless wanted")
 
+    let label = plan.labelPoint!
+    check(!(plan.overheads ?? []).contains { label.x > $0.x && label.x < $0.x + $0.width && label.y > $0.y && label.y < $0.y + $0.depth }, "area label keeps clear of beams")
+    let cut = model.usualCut(across: .x)
+    check(cut < 2.4 || cut > 2.65, "the usual cut does not run inside a beam: \(cut)")
+
     // By hand, with a tape: 1 cm off here and there, drawn the other way round, no column.
     let byHand = PlanBuilder.outline(name: "hand", points: [(0.0, 0.0), (4.09, 0.0), (4.09, 5.21), (0.0, 5.21)].map {
         PlanPoint(x: $0.0, y: $0.1).rotated(by: 0.7) + PlanPoint(x: 30, y: -4) }, closed: true, height: 2.7)

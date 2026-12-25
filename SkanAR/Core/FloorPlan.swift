@@ -144,6 +144,11 @@ struct FloorPlan: Codable, Hashable, Identifiable {
                 for item in items {
                     room = min(room, (item.center - point).length - min(item.width, item.depth) / 2)
                 }
+                for beam in overheads ?? [] {
+                    let x = max(beam.x - point.x, 0, point.x - beam.x - beam.width)
+                    let y = max(beam.y - point.y, 0, point.y - beam.y - beam.depth)
+                    room = min(room, (x * x + y * y).squareRoot())
+                }
                 if room > best?.room ?? -.infinity { best = (point, room) }
             }
         }

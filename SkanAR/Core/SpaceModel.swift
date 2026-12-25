@@ -109,6 +109,15 @@ struct SpaceModel: Codable, Equatable, Identifiable {
         return plan
     }
 
+    /// A telling place for a cut: the middle of the widest stretch without a change, so the
+    /// cut crosses beams instead of running along inside one.
+    func usualCut(across axis: Axis) -> Double {
+        let planes = planes(axis)
+        guard planes.count >= 4 else { return ((planes.first ?? 0) + (planes.last ?? 0)) / 2 }
+        let widest = (1..<planes.count - 2).max { planes[$0 + 1] - planes[$0] < planes[$1 + 1] - planes[$1] } ?? 1
+        return (planes[widest] + planes[widest + 1]) / 2
+    }
+
     // MARK: Hand-measured corrections
 
     /// Makes the distance between two planes exact. Everything beyond moves along, so all
