@@ -1,0 +1,123 @@
+import Foundation
+
+/// Real-world size in metres.
+struct ModelSize: Codable, Equatable {
+    var width: Float
+    var height: Float
+    var depth: Float
+
+    func scaled(by factor: Float) -> ModelSize {
+        ModelSize(width: width * factor, height: height * factor, depth: depth * factor)
+    }
+
+    /// "42 × 80 × 40 սմ"; small objects keep one decimal.
+    var label: String {
+        let parts = [width, height, depth].map { metres -> String in
+            let cm = Double(metres) * 100
+            return cm < 10 ? String(format: "%.1f", cm) : String(format: "%.0f", cm)
+        }
+        return parts.joined(separator: " × ") + " սմ"
+    }
+}
+
+struct ScanItem: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    let createdAt: Date
+    /// Size measured from the model, before correction.
+    var measuredSize: ModelSize?
+    /// Multiplier that makes the model match a size the user measured by hand.
+    var correction: Float = 1
+
+    var realSize: ModelSize? { measuredSize?.scaled(by: correction) }
+}
+
+/// A capture whose photos exist but whose model was never finished.
+struct PendingScan: Identifiable, Equatable {
+    let id: UUID
+    let photoCount: Int
+}
+
+/// Files on disk. No UI and no Apple-only frameworks, so it can be tested anywhere.
+///
+///     root/Scans/<id>/model.usdz, meta.json
+///     root/Work/<id>/Images, Checkpoint
+struct ScanLibrary {
+    static let minimumPhotos = 20
+
+    let root: URL
+    private var files: FileManager { .default }
+
+    init(root: URL) {
+        self.root = root
+    }
+
+    private var scans: URL { root.appendingPathComponent("Scans", isDirectory: true) }
+    private var work: URL { root.appendingPathComponent("Work", isDirectory: true) }
+
+    func folder(_ id: UUID) -> URL { scans.appendingPathComponent(id.uuidString, isDirectory: true) }
+    func modelURL(_ id: UUID) -> URL { folder(id).appendingPathComponent("model.usdz") }
+    func workFolder(_ id: UUID) -> URL { work.appendingPathComponent(id.uuidString, isDirectory: true) }
+    func imagesFolder(_ id: UUID) -> URL {
+        workFolder(id).appendingPathComponent("Images", isDirectory: true)
+    }
+    func checkpointFolder(_ id: UUID) -> URL {
+        workFolder(id).appendingPathComponent("Checkpoint", isDirectory: true)
+    }
+    func draftModelURL(_ id: UUID) -> URL { workFolder(id).appendingPathComponent("model.usdz") }
+
+    func prepareWork(_ id: UUID) throws {
+        try files.createDirectory(at: imagesFolder(id), withIntermediateDirectories: true)
+        try files.createDirectory(at: checkpointFolder(id), withIntermediateDirectories: true)
+    }
+
+    func discardWork(_ id: UUID) {
+        try? files.removeItem(at: workFolder(id))
+    }
+
+    func save(_ item: ScanItem) throws {
+        try files.createDirectory(at: folder(item.id), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(item)
+        try data.write(to: folder(item.id).appendingPathComponent("meta.json"), options: .atomic)
+    }
+
+    /// Moves a finished model into the library, then drops the photos.
+    func finish(_ id: UUID, name: String, size: ModelSize?, date: Date = Date()) throws -> ScanItem {
+        let item = ScanItem(id: id, name: name, createdAt: date, measuredSize: size)
+        try files.createDirectory(at: folder(id), withIntermediateDirectories: true)
+        if files.fileExists(atPath: modelURL(id).path) {
+            try files.removeItem(at: modelURL(id))
+        }
+        try files.moveItem(at: draftModelURL(id), to: modelURL(id))
+        try save(item)
+        discardWork(id)
+        return item
+    }
+
+    func delete(_ id: UUID) throws {
+        try files.removeItem(at: folder(id))
+    }
+
+    /// Newest first. A folder without a readable meta or a model is skipped, not deleted.
+    func items() -> [ScanItem] {
+        ids(in: scans).compactMap { id -> ScanItem? in
+            guard files.fileExists(atPath: modelURL(id).path),
+                  let data = try? Data(contentsOf: folder(id).appendingPathComponent("meta.json"))
+            else { return nil }
+            return try? JSONDecoder().decode(ScanItem.self, from: data)
+        }
+        .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func pending() -> [PendingScan] {
+        ids(in: work).compactMap { id in
+            let photos = (try? files.contentsOfDirectory(atPath: imagesFolder(id).path)) ?? []
+            let count = photos.filter { $0.lowercased().hasSuffix(".heic") }.count
+            return count >= Self.minimumPhotos ? PendingScan(id: id, photoCount: count) : nil
+        }
+    }
+
+    private func ids(in directory: URL) -> [UUID] {
+        ((try? files.contentsOfDirectory(atPath: directory.path)) ?? []).compactMap(UUID.init(uuidString:))
+    }
+}
