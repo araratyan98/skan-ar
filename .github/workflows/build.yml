@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run tests
         run: |
-          swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift -o "$RUNNER_TEMP/t"
+          swiftc -O $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift Tests/SpaceSimulation.swift -o "$RUNNER_TEMP/t"
           "$RUNNER_TEMP/t"
           swiftc -parse-as-library SkanAR/Core/MeshFiles.swift SkanAR/Viewer/SceneMesh.swift \
             Tests/SceneMeshTest.swift -o "$RUNNER_TEMP/m"
@@ -89,7 +89,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in home car detail square model pdf; do
+          for screen in room space section space3d compare spacepdf; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 12
             xcrun simctl io "$SIM" screenshot $screen.png

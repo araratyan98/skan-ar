@@ -6,6 +6,7 @@ struct HomeScreen: View {
         case object(ScanQuality)
         case resume(PendingScan)
         case room
+        case space
         case outline
         case ruler
 
@@ -14,6 +15,7 @@ struct HomeScreen: View {
             case .object: "object"
             case .resume(let scan): scan.id.uuidString
             case .room: "room"
+            case .space: "space"
             case .outline: "outline"
             case .ruler: "ruler"
             }
@@ -23,6 +25,7 @@ struct HomeScreen: View {
     private enum Place: Hashable {
         case scan(UUID)
         case plan(UUID)
+        case space(UUID)
     }
 
     @EnvironmentObject private var store: ScanStore
@@ -30,6 +33,7 @@ struct HomeScreen: View {
     @State private var tool: Tool?
     @State private var choosingQuality = false
     @State private var preparingCar = false
+    @State private var choosingRoom = false
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
 
@@ -39,7 +43,7 @@ struct HomeScreen: View {
                 VStack(alignment: .leading, spacing: 14) {
                     menu
                     ForEach(store.pending) { scan in pendingRow(scan) }
-                    if !store.plans.isEmpty { section("Հատակագծեր") { plans } }
+                    if !store.plans.isEmpty || !store.spaces.isEmpty { section("Հատակագծեր") { plans } }
                     if !store.items.isEmpty { section("3D առարկաներ") { scans } }
                 }
                 .padding()
@@ -50,13 +54,19 @@ struct HomeScreen: View {
         .sheet(isPresented: $choosingQuality) {
             QualitySheet { quality in
                 choosingQuality = false
-                openCamera(quality)
+                open(.object(quality))
+            }
+        }
+        .sheet(isPresented: $choosingRoom) {
+            RoomSheet { isTrue in
+                choosingRoom = false
+                open(isTrue ? .space : .room)
             }
         }
         .sheet(isPresented: $preparingCar) {
             CarSheet {
                 preparingCar = false
-                openCamera(.car)
+                open(.object(.car))
             }
         }
         .fullScreenCover(item: $tool, content: screen)
@@ -68,10 +78,10 @@ struct HomeScreen: View {
     }
 
     /// The sheet has to be gone before the full-screen camera can open.
-    private func openCamera(_ quality: ScanQuality) {
+    private func open(_ next: Tool) {
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            tool = .object(quality)
+            tool = next
         }
     }
 
@@ -87,12 +97,12 @@ struct HomeScreen: View {
                      icon: "car.side", colours: [Color(red: 0.24, green: 0.27, blue: 0.32), Color(red: 0.1, green: 0.11, blue: 0.14)],
                      isLarge: true) { preparingCar = true }
                 .disabled(!CaptureFlow.isSupported)
-            MenuCard(title: "Սենյակի հատակագիծ", detail: "Պատերը, դռներն ու պատուհանները չափվում են ինքնուրույն",
+            MenuCard(title: "Սենյակի հատակագիծ", detail: "Իրական տեսքով՝ պատ, հեծան, սյուն, խորշ, ամեն կտրվածք",
                      icon: "square.split.bottomrightquarter", colours: [Color(red: 0.1, green: 0.36, blue: 0.62), Color(red: 0.06, green: 0.2, blue: 0.42)],
-                     isLarge: true) { tool = .room }
-                .disabled(!RoomScanScreen.isSupported)
+                     isLarge: true) { choosingRoom = true }
+                .disabled(!RoomScanScreen.isSupported || !SpaceScanScreen.isSupported)
             HStack(spacing: 14) {
-                MenuCard(title: "Գծել կետերով", detail: "Անկյուն առ անկյուն",
+                MenuCard(title: "Գծել կետերով", detail: "Ձեռքով չափել ու համեմատել",
                          icon: "point.topleft.down.to.point.bottomright.curvepath",
                          colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)]) { tool = .outline }
                 MenuCard(title: "Քանոն", detail: "Երկարություն, անկյուն",
@@ -109,6 +119,11 @@ struct HomeScreen: View {
             CaptureScreen(library: store.library, quality: store.library.isArea(scan.id) ? .car : .best, resume: scan) { path = [.scan($0.id)] }
         case .room:
             RoomScanScreen(onDone: open)
+        case .space:
+            SpaceScanScreen { space, dots in
+                store.save(space, dots: dots)
+                path = [.space(space.id)]
+            }
         case .outline:
             MeasureScreen(mode: .outline, onDone: open)
         case .ruler:
@@ -127,6 +142,10 @@ struct HomeScreen: View {
             if let item = store.items.first(where: { $0.id == id }) { DetailScreen(item: item) }
         case .plan(let id):
             if let plan = store.plans.first(where: { $0.id == id }) { PlanScreen(plan: plan) }
+        case .space(let id):
+            if let space = store.spaces.first(where: { $0.id == id }) {
+                SpaceScreen(space: space, dots: store.library.dots(of: id))
+            }
         }
     }
 
@@ -145,6 +164,15 @@ struct HomeScreen: View {
 
     private var plans: some View {
         LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(store.spaces) { space in
+                let plan = space.plan(at: 1.2)
+                NavigationLink(value: Place.space(space.id)) {
+                    card(space.name, detail: plan.area.map { String(format: "%.2f մ², իրական", $0) } ?? "") {
+                        PlanThumbnail(plan: plan)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
             ForEach(store.plans) { plan in
                 NavigationLink(value: Place.plan(plan.id)) {
                     card(plan.name, detail: plan.area.map { String(format: "%.2f մ²", $0) } ?? "Բաց գիծ") {
@@ -252,6 +280,47 @@ struct QualitySheet: View {
                 VStack(alignment: .leading) {
                     Text(title).font(.headline)
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Two ways to get a floor plan from the camera.
+struct RoomSheet: View {
+    /// True for the exact measuring, false for the quick plan.
+    let onPick: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Ինչպե՞ս չափենք սենյակը").font(.title2.bold())
+            option("Իրական չափագրում", "Ինչպես կա՝ հեծան, սյուն, խորշ, առաստաղի ամեն մակարդակ, կտրվածքներ", "square.stack.3d.up", true)
+            option("Արագ հատակագիծ", "Պատեր, դռներ, պատուհաններ, կահույք։ Հեծանները չի ցույց տալիս", "hare", false)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Իրականի համար").font(.headline)
+                Label("Դանդաղ շրջիր ամբողջ սենյակով", systemImage: "figure.walk")
+                Label("Հեծանների տակն ու երկու կողմը ցույց տուր", systemImage: "arrow.up")
+                Label("Հայելին ծածկիր, դուռը փակիր", systemImage: "door.left.hand.closed")
+            }
+            .font(.subheadline).padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func option(_ title: String, _ detail: String, _ icon: String, _ isTrue: Bool) -> some View {
+        Button { onPick(isTrue) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).frame(width: 36).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)

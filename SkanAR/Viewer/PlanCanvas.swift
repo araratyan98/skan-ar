@@ -5,6 +5,9 @@ import SwiftUI
 struct PlanCanvas: UIViewRepresentable {
     let plan: FloorPlan
     let selected: UUID?
+    var dots: [PlanPoint] = []
+    var showsAngles = true
+    var showsArea = true
     let onTap: (UUID) -> Void
 
     func makeUIView(context: Context) -> PlanSheetView { PlanSheetView(frame: .zero) }
@@ -12,6 +15,9 @@ struct PlanCanvas: UIViewRepresentable {
     func updateUIView(_ view: PlanSheetView, context: Context) {
         view.plan = plan
         view.selected = selected
+        view.dots = dots
+        view.showsAngles = showsAngles
+        view.showsArea = showsArea
         view.onTap = onTap
         view.setNeedsDisplay()
     }
@@ -20,6 +26,9 @@ struct PlanCanvas: UIViewRepresentable {
 final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
     var plan: FloorPlan?
     var selected: UUID?
+    var dots: [PlanPoint] = []
+    var showsAngles = true
+    var showsArea = true
     var onTap: ((UUID) -> Void)?
     private var position = SheetPosition()
 
@@ -54,6 +63,9 @@ final class PlanSheetView: UIView, UIGestureRecognizerDelegate {
             plan: plan, area: area.offsetBy(dx: position.x, dy: position.y), scale: fitting * position.zoom,
             selected: selected, dark: traitCollection.userInterfaceStyle == .dark)
         result.textScale = 1.3
+        result.dots = dots
+        result.showsAngles = showsAngles
+        result.showsArea = showsArea
         return result
     }
 

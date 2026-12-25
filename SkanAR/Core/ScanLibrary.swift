@@ -156,6 +156,33 @@ struct ScanLibrary {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
+    // MARK: True room shapes: root/Spaces/<id>.json and <id>.dots
+
+    private var spacesFolder: URL { root.appendingPathComponent("Spaces", isDirectory: true) }
+    private func spaceURL(_ id: UUID, _ type: String) -> URL {
+        spacesFolder.appendingPathComponent(id.uuidString).appendingPathExtension(type)
+    }
+
+    func save(_ space: SpaceModel, dots: SpaceDots? = nil) throws {
+        try files.createDirectory(at: spacesFolder, withIntermediateDirectories: true)
+        if let dots { try dots.data.write(to: spaceURL(space.id, "dots"), options: .atomic) }
+        try JSONEncoder().encode(space).write(to: spaceURL(space.id, "json"), options: .atomic)
+    }
+
+    func dots(of id: UUID) -> SpaceDots { SpaceDots(data: (try? Data(contentsOf: spaceURL(id, "dots"))) ?? Data()) }
+
+    func deleteSpace(_ id: UUID) throws {
+        try files.removeItem(at: spaceURL(id, "json"))
+        try? files.removeItem(at: spaceURL(id, "dots"))
+    }
+
+    func spaces() -> [SpaceModel] {
+        ((try? files.contentsOfDirectory(at: spacesFolder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(SpaceModel.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
     private func ids(in directory: URL) -> [UUID] {
         ((try? files.contentsOfDirectory(atPath: directory.path)) ?? []).compactMap(UUID.init(uuidString:))
     }

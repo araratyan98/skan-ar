@@ -11,6 +11,10 @@ struct PlanDrawing {
     let origin: CGPoint
     var selected: UUID?
     var dark = false
+    /// Measured points shown under the lines, so that everyone can see how true the lines are.
+    var dots: [PlanPoint] = []
+    var showsAngles = true
+    var showsArea = true
 
     private var ink: UIColor { dark ? .white : .black }
     private var paper: UIColor { dark ? UIColor(white: 0.07, alpha: 1) : .white }
@@ -53,15 +57,47 @@ struct PlanDrawing {
 
     func draw() {
         plan.items.forEach(drawItem)
+        plan.overheads?.forEach(drawOverhead)
+        plan.columns?.forEach(drawColumn)
         drawWalls()
+        drawDots()
         plan.openings.forEach(drawOpening)
         drawMarks()
         plan.walls.forEach(drawDimension)
-        drawAngles()
-        if let area = plan.area { drawArea(area) }
+        if showsAngles { drawAngles() }
+        if showsArea, let area = plan.area { drawArea(area) }
     }
 
     // MARK: Parts
+
+    /// Beams are above the cut, so by custom they are dashed.
+    private func drawOverhead(_ beam: PlanOverhead) {
+        let path = polygon(beam.corners)
+        UIColor.systemOrange.withAlphaComponent(0.1).setFill()
+        path.fill()
+        path.setLineDash([5, 3], count: 2, phase: 0)
+        path.lineWidth = 0.8
+        ink.withAlphaComponent(0.75).setStroke()
+        path.stroke()
+        let long = CGFloat(max(beam.width, beam.depth)) * scale
+        let size = String(format: "%.0f×%.0f, h %.2f", min(beam.width, beam.depth) * 100, beam.drop * 100, beam.bottom)
+        let text = label(beam.isBeam ? size : String(format: "h %.2f", beam.bottom), size: 7.5, colour: ink.withAlphaComponent(0.85), bold: true)
+        if text.size().width < long { put(text, at: page(beam.middle), angle: beam.width >= beam.depth ? 0 : -.pi / 2) }
+    }
+
+    private func drawColumn(_ column: PlanOverhead) {
+        ink.setFill()
+        polygon(column.corners).fill()
+    }
+
+    private func drawDots() {
+        guard !dots.isEmpty, let context = UIGraphicsGetCurrentContext() else { return }
+        context.setFillColor(UIColor.systemRed.withAlphaComponent(0.55).cgColor)
+        context.fill(dots.map { dot in
+            let place = page(dot)
+            return CGRect(x: place.x - 0.6, y: place.y - 0.6, width: 1.2, height: 1.2)
+        })
+    }
 
     private func drawWalls() {
         if let outer = plan.outerOutline(thickness: Self.wallThickness), let loop = plan.loop {
@@ -192,7 +228,9 @@ struct PlanDrawing {
         // Two decimals of a metre; the dot marks a length that was typed in by hand.
         let text = String(format: "%.2f", plan.length(wall)) + (wall.exactLength == nil ? "" : " •")
         put(label(text, size: 10, colour: colour.withAlphaComponent(1), bold: true),
-            at: page((from + to) * 0.5 + out * Double(9 * textScale / scale)), angle: CGFloat(angle))
+            // Numbers of very short walls stand further out, clear of their neighbours.
+            at: page((from + to) * 0.5 + out * Double((plan.length(wall) * Double(scale) < 30 ? 20 : 9) * textScale / scale)),
+            angle: CGFloat(angle))
     }
 
     private func drawAngles() {
@@ -267,7 +305,23 @@ enum PlanFiles {
     private static let pointsPerMetre: CGFloat = 72 / 0.0254
 
     /// Prints true to scale: 1:50 on paper really is 1:50.
-    static func pdf(_ plan: FloorPlan) -> Data {
+    static func pdf(_ plan: FloorPlan) -> Data { pdf([Sheet(plan: plan)]) }
+
+    struct Sheet {
+        var plan: FloorPlan
+        var title: String?
+        /// Upright cuts have no floor area.
+        var isSection = false
+    }
+
+    static func pdf(_ sheets: [Sheet]) -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: short, height: long)).pdfData { context in
+            for sheet in sheets { draw(sheet, context) }
+        }
+    }
+
+    private static func draw(_ sheet: Sheet, _ context: UIGraphicsPDFRendererContext) {
+        let plan = sheet.plan
         let bounds = PlanDrawing.bounds(of: plan)
         let wide = bounds.width > bounds.height
         let page = CGRect(x: 0, y: 0, width: wide ? long : short, height: wide ? short : long)
@@ -278,31 +332,37 @@ enum PlanFiles {
             let scale = pointsPerMetre / CGFloat($0)
             return bounds.width * scale <= area.width && bounds.height * scale <= area.height
         } ?? 2000
-        return UIGraphicsPDFRenderer(bounds: page).pdfData { context in
-            context.beginPage()
-            PlanDrawing(plan: plan, area: area, scale: pointsPerMetre / CGFloat(ratio)).draw()
-            for (index, line) in legend.enumerated() {
-                let place = CGPoint(x: 40 + CGFloat(index % 3) * (page.width - 80) / 3,
-                                    y: page.height - 104 - legendHeight + CGFloat(index / 3) * 14)
-                (line.0 as NSString).draw(at: place, withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 8.5, weight: .medium),
-                    .foregroundColor: PlanDrawing.colour(of: line.1, dark: false)])
-            }
-            titleBlock(plan, ratio: ratio, page: page)
+        context.beginPage(withBounds: page, pageInfo: [:])
+        var drawing = PlanDrawing(plan: plan, area: area, scale: pointsPerMetre / CGFloat(ratio))
+        drawing.showsArea = !sheet.isSection
+        drawing.showsAngles = plan.overheads == nil && !sheet.isSection
+        drawing.draw()
+        for (index, line) in legend.enumerated() {
+            let place = CGPoint(x: 40 + CGFloat(index % 3) * (page.width - 80) / 3,
+                                y: page.height - 104 - legendHeight + CGFloat(index / 3) * 14)
+            (line.0 as NSString).draw(at: place, withAttributes: [
+                .font: UIFont.systemFont(ofSize: 8.5, weight: .medium), .foregroundColor: line.1])
         }
+        titleBlock(sheet, ratio: ratio, page: page)
     }
 
     /// Table of doors and windows, as builders expect it on the sheet.
-    private static func legendLines(_ plan: FloorPlan) -> [(String, PlanOpening.Kind)] {
-        plan.openingMarks.map { mark, opening in
+    private static func legendLines(_ plan: FloorPlan) -> [(String, UIColor)] {
+        let openings = plan.openingMarks.map { mark, opening in
             let name = switch opening.kind {
             case .door: "Դուռ"
             case .window: "Պատուհան"
             case .passage: "Բացվածք"
             }
             let sill = opening.kind == .window ? String(format: ", հատակից %.2f", opening.sill) : ""
-            return ("\(mark)  \(name) \(PlanDrawing.size(opening)) մ\(sill)", opening.kind)
+            return ("\(mark)  \(name) \(PlanDrawing.size(opening)) մ\(sill)", PlanDrawing.colour(of: opening.kind, dark: false))
         }
+        let beams = (plan.overheads ?? []).map { beam in
+            (beam.isBeam
+                ? String(format: "Հեծան %.0f×%.0f սմ, տակը %.2f մ", min(beam.width, beam.depth) * 100, beam.drop * 100, beam.bottom)
+                : String(format: "Ցածր առաստաղ %.2f×%.2f մ, h %.2f", beam.width, beam.depth, beam.bottom), UIColor.darkGray)
+        }
+        return openings + beams
     }
 
     static func picture(_ plan: FloorPlan) -> Data? {
@@ -316,15 +376,19 @@ enum PlanFiles {
         }.pngData()
     }
 
-    private static func titleBlock(_ plan: FloorPlan, ratio: Int, page: CGRect) {
+    private static func titleBlock(_ sheet: Sheet, ratio: Int, page: CGRect) {
+        let plan = sheet.plan
         let box = CGRect(x: 40, y: page.height - 96, width: page.width - 80, height: 56)
         UIColor.black.setStroke()
         let frame = UIBezierPath(rect: box)
         frame.lineWidth = 0.8
         frame.stroke()
         var cells = [("Անվանում", plan.name), ("Մասշտաբ", "1:\(ratio)")]
-        if let area = plan.area { cells.append(("Մակերես", String(format: "%.2f մ²", area))) }
-        cells.append(("Պարագիծ", String(format: "%.2f մ", plan.perimeter)))
+        if let title = sheet.title { cells.append(("Թերթ", title)) }
+        if !sheet.isSection {
+            if let area = plan.area { cells.append(("Մակերես", String(format: "%.2f մ²", area))) }
+            cells.append(("Պարագիծ", String(format: "%.2f մ", plan.perimeter)))
+        }
         cells.append(("Բարձրություն", String(format: "%.2f մ", plan.height)))
         cells.append(("Ամսաթիվ", plan.createdAt.formatted(date: .numeric, time: .omitted)))
         // The name gets a double-width cell.
@@ -352,10 +416,17 @@ enum PlanFiles {
 
     /// Writes a file with a readable name for sharing.
     static func write(_ data: Data, plan: FloorPlan, type: String) throws -> URL {
-        let safe = plan.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(plan.id.uuidString, isDirectory: true)
+        try write(data, name: plan.name, ending: "." + type, folder: plan.id.uuidString)
+    }
+
+    static func safe(_ name: String) -> String {
+        name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
+    }
+
+    static func write(_ data: Data, name: String, ending: String, folder: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folder, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(safe + "." + type)
+        let url = folder.appendingPathComponent(safe(name) + ending)
         try data.write(to: url, options: .atomic)
         return url
     }

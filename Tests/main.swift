@@ -1,6 +1,6 @@
 import Foundation
 
-// Runs on any machine:  swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift -o t && ./t
+// Runs on any machine:  swiftc $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift Tests/SpaceSimulation.swift -o t && ./t
 var failures = 0
 func check(_ ok: Bool, _ what: String) {
     print(ok ? "ok   " : "FAIL ", what)
@@ -203,6 +203,9 @@ for plan in [exact, reversed, ell, crooked, straight, bay, room] {
     let slab = plan.floorSlab(thickness: 0.05, middle: p(1, 1))
     check(near(volume(slab), plan.area! * 0.05, 0.0005), "floor of \(plan.corners.count) corners is whole and faces outwards")
 }
+
+// MARK: True shape of a room
+try testSpaces { check($0, $1) }
 
 // MARK: Looking around with the fingers
 var orbit = OrbitCamera(radius: 0.1, yaw: 0.5, pitch: 0.3)

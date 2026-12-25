@@ -17,6 +17,12 @@ struct PreviewRoot: View {
             case "pdf": PDFPicture(data: PlanFiles.pdf(Self.square))
             case "quality": QualitySheet { _ in }
             case "car": CarSheet {}
+            case "room": RoomSheet { _ in }
+            case "space": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots) }
+            case "section": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots, tab: .section) }
+            case "space3d": NavigationStack { SpaceScreen(space: Self.space, dots: SpaceDots([]), tab: .model) }
+            case "compare": CompareSheet(plan: Self.byHand, excluding: UUID(), other: Self.space.plan(at: 1.2))
+            case "spacepdf": PDFPicture(data: SpaceFiles(space: Self.space, level: 1.2, cutX: 1, cutZ: 2).pdf)
             case "detail": NavigationStack { if let item = store.items.first { DetailScreen(item: item) } }
             default: HomeScreen()
             }
@@ -37,6 +43,41 @@ struct PreviewRoot: View {
         var item = try store.library.finish(id, name: "Բամպեր", size: ModelSize(width: 1.6, height: 0.45, depth: 0.3), keepPhotos: true)
         item.references = [ScaleReference(onModel: 0.5, real: 0.503), ScaleReference(onModel: 1.2, real: 1.2061)]
         store.update(item)
+    }
+
+    /// A beam in the corner of wall and ceiling, one across the middle, and a column.
+    static let space: SpaceModel = {
+        let xs = [-0.5, 0, 2.41, 2.65, 4.8, 5.2, 5.7], ys = [-0.5, 0, 2.4, 2.5, 2.75, 3.25], zs = [-0.5, 0, 0.3, 3.75, 4.1, 4.6]
+        var cells: [SpaceModel.Cell] = []
+        for i in 0..<6 { for j in 0..<5 { for k in 0..<5 {
+            let inside = (1...4).contains(i) && (1...3).contains(j) && (1...3).contains(k)
+            let beam = (k == 1 && j == 3) || (i == 2 && j >= 2), column = i == 4 && k == 3
+            cells.append(inside && !beam && !column ? .air : .solid)
+        } } }
+        return SpaceModel(name: "Հյուրասենյակ", xs: xs, ys: ys, zs: zs, cells: cells, agreement: 0.94,
+                          leanX: [0, 0, 0, 0, 0, 1.2, 0], leanZ: Array(repeating: 0, count: 6))
+    }()
+
+    static let dots: SpaceDots = {
+        var points: [SIMD3<Float>] = []
+        for part in [SpaceModel.Part.wall, .beam] {
+            let mesh = space.mesh(part)
+            for triangle in mesh.triangles {
+                let a = mesh.points[Int(triangle.x)], b = mesh.points[Int(triangle.y)], c = mesh.points[Int(triangle.z)]
+                for _ in 0..<900 {
+                    var u = Float.random(in: 0...1), v = Float.random(in: 0...1)
+                    if u + v > 1 { (u, v) = (1 - u, 1 - v) }
+                    let shake = SIMD3(Float.random(in: -0.008...0.008), 0, Float.random(in: -0.008...0.008))
+                    points.append(a + (b - a) * u + (c - a) * v + shake)
+                }
+            }
+        }
+        return SpaceDots(points)
+    }()
+
+    static var byHand: FloorPlan {
+        PlanBuilder.outline(name: "Ձեռքով չափած", points: [(0.0, 0.0), (5.18, 0.0), (5.18, 4.12), (0.0, 4.12)].map {
+            PlanPoint(x: $0.0, y: $0.1) }, closed: true, height: 2.75)
     }
 
     static var square: FloorPlan { (try? crooked.squared()) ?? crooked }

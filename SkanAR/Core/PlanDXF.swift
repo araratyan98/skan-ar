@@ -2,15 +2,72 @@ import Foundation
 
 /// Plain DXF (R12) in millimetres. Opens in AutoCAD, ArchiCAD, SketchUp and others.
 enum PlanDXF {
-    static func text(for plan: FloorPlan) -> String {
-        var out = ["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009",
-                   "9", "$INSUNITS", "70", "4", "0", "ENDSEC",
-                   "0", "SECTION", "2", "TABLES", "0", "TABLE", "2", "LAYER", "70", "4"]
-        for (layer, colour) in [("WALLS", 7), ("DOORS", 3), ("WINDOWS", 5), ("DIMENSIONS", 1), ("FURNITURE", 8)] {
-            out += ["0", "LAYER", "2", layer, "70", "0", "62", "\(colour)", "6", "CONTINUOUS"]
-        }
-        out += ["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
+    static func text(for plan: FloorPlan) -> String { sheet([("", plan)]) }
 
+    /// Several drawings side by side in one file, each with its title under it.
+    static func sheet(_ drawings: [(title: String, plan: FloorPlan)]) -> String {
+        var out = header
+        var right = 0.0
+        for (title, plan) in drawings {
+            let xs = plan.corners.map(\.x), ys = plan.corners.map(\.y)
+            guard let left = xs.min(), let end = xs.max(), let bottom = ys.max() else { continue }
+            var moved = plan
+            let shift = PlanPoint(x: right - left, y: 0)
+            moved.corners = plan.corners.map { $0 + shift }
+            for index in moved.items.indices { moved.items[index].center = moved.items[index].center + shift }
+            moved.overheads = plan.overheads?.map { $0.moved(by: shift) }
+            moved.columns = plan.columns?.map { $0.moved(by: shift) }
+            draw(moved, &out)
+            if !title.isEmpty { label(&out, title, at: PlanPoint(x: right, y: bottom + 1), angle: 0, size: 180) }
+            right += end - left + 2
+        }
+        out += ["0", "ENDSEC", "0", "EOF", ""]
+        return out.joined(separator: "\r\n")
+    }
+
+    /// The true 3D shape as faces, z up.
+    static func solid(_ space: SpaceModel) -> String {
+        var out = header
+        for part in SpaceModel.Part.allCases {
+            let mesh = space.mesh(part)
+            let layer = switch part {
+            case .floor: "FLOOR"
+            case .ceiling: "CEILING"
+            case .wall: "WALLS"
+            case .beam: "BEAMS"
+            }
+            for triangle in mesh.triangles {
+                let corners = [triangle.x, triangle.y, triangle.z, triangle.z].map { MeshFiles.cad(mesh.points[Int($0)], scale: 1) }
+                out += ["0", "3DFACE", "8", layer]
+                for (index, corner) in corners.enumerated() {
+                    out += ["\(10 + index)", String(format: "%.1f", corner.x), "\(20 + index)", String(format: "%.1f", corner.y),
+                            "\(30 + index)", String(format: "%.1f", corner.z)]
+                }
+            }
+        }
+        out += ["0", "ENDSEC", "0", "EOF", ""]
+        return out.joined(separator: "\r\n")
+    }
+
+    private static var header: [String] {
+        var out = ["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009",
+                   "9", "$INSUNITS", "70", "4", "9", "$LTSCALE", "40", "1", "0", "ENDSEC",
+                   "0", "SECTION", "2", "TABLES",
+                   "0", "TABLE", "2", "LTYPE", "70", "2",
+                   "0", "LTYPE", "2", "CONTINUOUS", "70", "0", "3", "Solid", "72", "65", "73", "0", "40", "0",
+                   "0", "LTYPE", "2", "DASHED", "70", "0", "3", "Dashed", "72", "65", "73", "2", "40", "150",
+                   "49", "100", "49", "-50", "0", "ENDTAB",
+                   "0", "TABLE", "2", "LAYER", "70", "9"]
+        for (layer, colour, line) in [
+            ("WALLS", 7, "CONTINUOUS"), ("DOORS", 3, "CONTINUOUS"), ("WINDOWS", 5, "CONTINUOUS"),
+            ("DIMENSIONS", 1, "CONTINUOUS"), ("FURNITURE", 8, "CONTINUOUS"), ("BEAMS", 6, "DASHED"),
+            ("COLUMNS", 2, "CONTINUOUS"), ("FLOOR", 9, "CONTINUOUS"), ("CEILING", 4, "CONTINUOUS")] {
+            out += ["0", "LAYER", "2", layer, "70", "0", "62", "\(colour)", "6", line]
+        }
+        return out + ["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
+    }
+
+    private static func draw(_ plan: FloorPlan, _ out: inout [String]) {
         for wall in plan.walls {
             let (a, b) = plan.ends(wall)
             let along = (b - a).unit, side = plan.outward(wall)
@@ -29,10 +86,18 @@ enum PlanDXF {
             let shape = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map {
                 item.center + PlanPoint(x: $0.0 * item.width, y: $0.1 * item.depth).rotated(by: item.angle)
             }
-            for index in shape.indices { line(&out, "FURNITURE", shape[index], shape[(index + 1) % 4]) }
+            frame(&out, "FURNITURE", shape)
         }
-        out += ["0", "ENDSEC", "0", "EOF", ""]
-        return out.joined(separator: "\r\n")
+        for column in plan.columns ?? [] { frame(&out, "COLUMNS", column.corners) }
+        for beam in plan.overheads ?? [] {
+            frame(&out, "BEAMS", beam.corners)
+            let size = String(format: "%.0fx%.0f h=%.0f", min(beam.width, beam.depth) * 1000, beam.drop * 1000, beam.bottom * 1000)
+            label(&out, size, at: beam.middle, angle: beam.width >= beam.depth ? 0 : .pi / 2, size: 80)
+        }
+    }
+
+    private static func frame(_ out: inout [String], _ layer: String, _ shape: [PlanPoint]) {
+        for index in shape.indices { line(&out, layer, shape[index], shape[(index + 1) % shape.count]) }
     }
 
     /// CAD counts `y` upwards, the plan counts it downwards.
@@ -44,10 +109,10 @@ enum PlanDXF {
                 "11", number(b.x), "21", number(-b.y), "31", "0"]
     }
 
-    private static func label(_ out: inout [String], _ text: String, at point: PlanPoint, angle: Double) {
+    private static func label(_ out: inout [String], _ text: String, at point: PlanPoint, angle: Double, size: Int = 120) {
         var degrees = angle * 180 / .pi
         if degrees > 90.01 { degrees -= 180 } else if degrees < -89.99 { degrees += 180 }
         out += ["0", "TEXT", "8", "DIMENSIONS", "10", number(point.x), "20", number(-point.y), "30", "0",
-                "40", "120", "1", text, "50", String(format: "%.2f", degrees)]
+                "40", "\(size)", "1", text, "50", String(format: "%.2f", degrees)]
     }
 }

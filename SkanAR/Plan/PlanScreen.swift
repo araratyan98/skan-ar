@@ -15,6 +15,7 @@ struct PlanScreen: View {
     @State private var asking: Question?
     @State private var text = ""
     @State private var deleting = false
+    @State private var comparing = false
 
     private enum Question { case name, height }
 
@@ -42,6 +43,7 @@ struct PlanScreen: View {
             WallSheet(plan: plan, wall: wall) { apply($0, message: $1) }
         }
         .sheet(item: $shared) { ShareSheet(url: $0.url) }
+        .sheet(isPresented: $comparing) { CompareSheet(plan: plan, excluding: plan.id) }
         .alert(asking == .name ? "Նոր անուն" : "Առաստաղի բարձրությունը (մ)", isPresented: askingShown) {
             TextField("", text: $text).keyboardType(asking == .name ? .default : .decimalPad)
             Button("Պահել", action: answer)
@@ -118,6 +120,7 @@ struct PlanScreen: View {
                     Button("3D մոդել (USDZ)", systemImage: "cube") { share("usdz") }
                 }
                 Section {
+                    Button("Համեմատել ուրիշ գծագրի հետ", systemImage: "square.2.layers.3d") { comparing = true }
                     Button("Վերանվանել", systemImage: "pencil") { ask(.name, plan.name) }
                     Button("Փոխել բարձրությունը", systemImage: "arrow.up.and.down") {
                         ask(.height, String(format: "%.2f", plan.height))

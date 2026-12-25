@@ -56,7 +56,7 @@ extension FloorPlan {
     static let squareTolerance = 12.0 * Double.pi / 180
 
     /// Main direction of the walls, weighted by length, within a quarter turn.
-    private var mainAngle: Double {
+    var mainAngle: Double {
         var sine = 0.0, cosine = 0.0
         for wall in walls {
             let (a, b) = ends(wall)

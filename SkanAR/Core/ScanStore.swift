@@ -5,6 +5,7 @@ final class ScanStore: ObservableObject {
     let library: ScanLibrary
     @Published private(set) var items: [ScanItem] = []
     @Published private(set) var plans: [FloorPlan] = []
+    @Published private(set) var spaces: [SpaceModel] = []
     @Published private(set) var pending: [PendingScan] = []
     @Published var errorText: String?
 
@@ -17,6 +18,7 @@ final class ScanStore: ObservableObject {
     func reload() {
         items = library.items()
         plans = library.plans()
+        spaces = library.spaces()
         pending = library.pending()
     }
 
@@ -34,6 +36,14 @@ final class ScanStore: ObservableObject {
 
     func delete(_ plan: FloorPlan) {
         perform { try library.deletePlan(plan.id) }
+    }
+
+    func save(_ space: SpaceModel, dots: SpaceDots? = nil) {
+        perform { try library.save(space, dots: dots) }
+    }
+
+    func delete(_ space: SpaceModel) {
+        perform { try library.deleteSpace(space.id) }
     }
 
     func discard(_ scan: PendingScan) {

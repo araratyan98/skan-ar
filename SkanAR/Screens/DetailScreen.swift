@@ -246,7 +246,7 @@ enum ObjectFiles {
     }
 
     /// The system itself makes a ZIP when a folder is read for uploading.
-    private static func zip(_ source: URL, to target: URL) throws -> URL {
+    static func zip(_ source: URL, to target: URL) throws -> URL {
         var outer: NSError?, inner: Error?
         NSFileCoordinator().coordinate(readingItemAt: source, options: .forUploading, error: &outer) { packed in
             do {

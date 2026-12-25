@@ -68,6 +68,9 @@ struct FloorPlan: Codable, Hashable, Identifiable {
     /// Ceiling height.
     var height: Double
     var isSquared = false
+    /// Beams and lower ceilings, and columns. Optional: plans saved earlier have none.
+    var overheads: [PlanOverhead]?
+    var columns: [PlanOverhead]?
 
     func index(of wall: UUID) -> Int? { walls.firstIndex { $0.id == wall } }
     func ends(_ wall: PlanWall) -> (PlanPoint, PlanPoint) { (corners[wall.start], corners[wall.end]) }
