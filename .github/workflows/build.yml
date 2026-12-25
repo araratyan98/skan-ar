@@ -86,20 +86,10 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in home quality plan model empty3d object; do
+          for screen in plan model; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 12
             xcrun simctl io "$SIM" screenshot $screen.png
             sips -s format jpeg -s formatOptions 60 --resampleWidth 560 $screen.png --out $screen.jpg > /dev/null
             echo "SHOT-BEGIN $screen"; base64 -i $screen.jpg | fold -w 1000; echo; echo "SHOT-END"
-          done
-          for log in ~/Library/Logs/DiagnosticReports/SkanAR*.ips; do
-            [ -f "$log" ] || continue
-            echo "CRASH $log"
-            tail -n +2 "$log" | python3 -c '
-          import json, sys
-          d = json.load(sys.stdin)
-          print("CRASH", d.get("exception"), d.get("termination"), d.get("asi"))
-          for f in d["threads"][d["faultingThread"]]["frames"][:25]:
-              print("CRASH ", d["usedImages"][f["imageIndex"]].get("name"), f.get("symbol"), f.get("sourceFile"), f.get("sourceLine"))'
           done

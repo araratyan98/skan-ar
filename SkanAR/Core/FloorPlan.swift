@@ -1,7 +1,7 @@
 import Foundation
 
 /// A point on the floor seen from above, in metres. `y` grows downwards, as on paper.
-struct PlanPoint: Codable, Equatable {
+struct PlanPoint: Codable, Hashable {
     var x: Double
     var y: Double
 
@@ -17,7 +17,7 @@ struct PlanPoint: Codable, Equatable {
     }
 }
 
-struct PlanWall: Codable, Equatable, Identifiable {
+struct PlanWall: Codable, Hashable, Identifiable {
     var id = UUID()
     /// Indices into `FloorPlan.corners`.
     var start: Int
@@ -26,7 +26,7 @@ struct PlanWall: Codable, Equatable, Identifiable {
     var exactLength: Double?
 }
 
-struct PlanOpening: Codable, Equatable, Identifiable {
+struct PlanOpening: Codable, Hashable, Identifiable {
     enum Kind: String, Codable, CaseIterable { case door, window, passage }
     var id = UUID()
     var kind: Kind
@@ -39,7 +39,7 @@ struct PlanOpening: Codable, Equatable, Identifiable {
     var sill: Double
 }
 
-struct PlanItem: Codable, Equatable, Identifiable {
+struct PlanItem: Codable, Hashable, Identifiable {
     var id = UUID()
     var name: String
     var center: PlanPoint
@@ -57,7 +57,7 @@ struct WallPiece: Equatable {
     var height: Double
 }
 
-struct FloorPlan: Codable, Equatable, Identifiable {
+struct FloorPlan: Codable, Hashable, Identifiable {
     var id = UUID()
     var name: String
     var createdAt = Date()

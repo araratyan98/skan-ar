@@ -1,5 +1,4 @@
 #if targetEnvironment(simulator)
-import RealityKit
 import SwiftUI
 
 /// Screens with sample data for screenshots in the cloud build: `SkanAR -screen plan`.
@@ -16,8 +15,6 @@ struct PreviewRoot: View {
             case "model": NavigationStack { PlanScreen(plan: Self.square, show3D: true) }
             case "pdf": PDFPicture(data: PlanFiles.pdf(Self.square))
             case "quality": QualitySheet { _ in }
-            case "empty3d": EmptyAR().ignoresSafeArea()
-            case "object": ObjectPreview().ignoresSafeArea()
             default: HomeScreen()
             }
         }
@@ -62,38 +59,5 @@ private struct PDFPicture: View {
             context.cgContext.drawPDFPage(page)
         }
     }
-}
-
-/// Tells whether a crash comes from the simulator's 3D view or from our object code.
-private struct EmptyAR: UIViewRepresentable {
-    func makeUIView(context: Context) -> ARView { ARView(frame: .zero) }
-    func updateUIView(_ view: ARView, context: Context) {}
-}
-
-/// A plain cylinder with the scan treatment, to check the shadow and the hidden edge.
-private struct ObjectPreview: UIViewRepresentable {
-    func makeUIView(context: Context) -> ARView {
-        let view = ARView(frame: .zero)
-        view.environment.background = .color(.init(red: 0.85, green: 0.7, blue: 0.5, alpha: 1))
-        let anchor = AnchorEntity(world: SIMD3<Float>.zero)
-        view.scene.addAnchor(anchor)
-        let camera = PerspectiveCamera()
-        camera.look(at: SIMD3(0, 0.03, 0), from: SIMD3(0.1, 0.22, 0.3), relativeTo: nil)
-        anchor.addChild(camera)
-        let light = DirectionalLight()
-        light.light.intensity = 3000
-        light.look(at: .zero, from: SIMD3(1, 2, 1), relativeTo: nil)
-        anchor.addChild(light)
-        Task {
-            let model = ModelEntity(
-                mesh: .generateCylinder(height: 0.08, radius: 0.05), materials: [SimpleMaterial(color: .darkGray, isMetallic: false)])
-            let template = await ObjectTemplate(model: model)
-            let item = ScanItem(id: UUID(), name: "", createdAt: Date())
-            anchor.addChild(PlacedObject(item: item, template: template).root)
-        }
-        return view
-    }
-
-    func updateUIView(_ view: ARView, context: Context) {}
 }
 #endif

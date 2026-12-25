@@ -151,5 +151,34 @@ let hit = Rays.floor(origin: eye, direction: SIMD3(0.6, -0.8, 0), height: 0)!
 check(abs(hit.x - 1.125) < 0.001, "floor ray")
 check(Rays.floor(origin: eye, direction: SIMD3(0.6, 0.8, 0), height: 0) == nil, "looking up misses the floor")
 check(abs(Rays.height(origin: eye, direction: SIMD3(0.6, 0.36, 0), above: SIMD3(2, 0, 0))! - 2.7) < 0.001, "ceiling height")
+
+// MARK: Looking around with the fingers
+var orbit = OrbitCamera(radius: 0.1, yaw: 0.5, pitch: 0.3)
+func dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { (a * b).sum() }
+func square(_ o: OrbitCamera) -> Bool {
+    abs(dot(o.right, o.up)) < 1e-5 && abs(dot(o.right, o.back)) < 1e-5 && abs(dot(o.up, o.back)) < 1e-5
+        && abs(dot(o.up, o.up) - 1) < 1e-5 && abs(dot(o.back, o.back) - 1) < 1e-5 && o.up.y >= 0
+}
+check(square(orbit), "camera axes are square")
+for step in 0..<500 { orbit.rotate(dx: 0.07, dy: step % 3 == 0 ? -0.2 : 0.15) }
+check(square(orbit) && OrbitCamera.pitchRange.contains(orbit.pitch), "never tips over after long turning")
+let fov: Float = 0.7, sideDistance = OrbitCamera(radius: 0.1, yaw: 0, pitch: 0).distance(fieldOfView: fov, aspect: 0.5)
+check(atan(0.5 * tan(fov / 2)) > asin(0.1 / sideDistance), "whole model fits a tall screen")
+var slide = OrbitCamera(radius: 0.1, yaw: 0, pitch: 0)
+slide.move(dx: 0.1, dy: 0, fieldOfView: fov, aspect: 0.5)
+check(slide.target.x < 0 && slide.target.y == 0, "two fingers right: the model follows right")
+slide.move(dx: 50, dy: 50, fieldOfView: fov, aspect: 0.5)
+check(dot(slide.target, slide.target).squareRoot() < 0.121, "the model cannot be lost off screen")
+slide.magnify(1000); slide.magnify(.nan)
+check(slide.zoom == 12, "zoom is limited")
+slide.goHome()
+check(slide.isHome, "double tap returns home")
+var sheet = SheetPosition()
+sheet.move(dx: 10, dy: -5)
+let spot = ((70 - sheet.x) / sheet.zoom, (40 - sheet.y) / sheet.zoom)
+sheet.magnify(2.3, focusX: 70, focusY: 40)
+check(near((70 - sheet.x) / sheet.zoom, spot.0) && near((40 - sheet.y) / sheet.zoom, spot.1), "pinch keeps the spot under the fingers")
+sheet.move(dx: 1e6, dy: 0); sheet.keepVisible(width: 300, height: 500)
+check(sheet.x <= 150 * sheet.zoom + 0.001, "the drawing cannot be lost off screen")
 try? FileManager.default.removeItem(at: root)
 exit(failures == 0 ? 0 : 1)

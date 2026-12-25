@@ -5,7 +5,6 @@ struct DetailScreen: View {
     let item: ScanItem
     @EnvironmentObject private var store: ScanStore
     @Environment(\.dismiss) private var dismiss
-    @State private var scene: SCNScene?
     @State private var showAR = false
     @State private var renaming = false
     @State private var calibrating = false
@@ -16,8 +15,10 @@ struct DetailScreen: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            SceneView(scene: scene, options: [.allowsCameraControl, .autoenablesDefaultLighting])
+            ModelViewer(version: item.id) { try? SCNScene(url: modelURL) }
                 .clipShape(RoundedRectangle(cornerRadius: 24))
+            Text("1 մատով պտտիր, 2 մատով տեղաշարժիր ու մեծացրու, 2 անգամ հպվիր՝ սկզբին գալու համար")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let size = item.realSize {
                 LabeledContent("Լ × Բ × Խ", value: size.label).monospacedDigit()
             }
@@ -30,7 +31,6 @@ struct DetailScreen: View {
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .task { scene = loadScene() }
         .fullScreenCover(isPresented: $showAR) {
             PlacementScreen(library: store.library, item: item)
         }
@@ -81,12 +81,6 @@ struct DetailScreen: View {
             changed.cleanBase = on
             store.update(changed)
         })
-    }
-
-    private func loadScene() -> SCNScene? {
-        let scene = try? SCNScene(url: modelURL)
-        scene?.background.contents = UIColor.secondarySystemBackground
-        return scene
     }
 
     private func rename() {

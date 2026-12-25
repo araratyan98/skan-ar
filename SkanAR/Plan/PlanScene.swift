@@ -34,22 +34,6 @@ enum PlanScene {
         return scene
     }
 
-    /// Adds a camera and light for looking at the model on screen. Not part of the file.
-    static func preview(_ plan: FloorPlan) -> SCNScene {
-        let scene = make(plan)
-        let bounds = PlanDrawing.bounds(of: plan)
-        let size = Float(max(bounds.width, bounds.height, 2))
-        let camera = SCNNode()
-        camera.camera = SCNCamera()
-        camera.camera?.zFar = 200
-        camera.camera?.fieldOfView = 45
-        camera.position = SCNVector3(size * 0.75, size * 1.9, size * 1.6)
-        camera.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(camera)
-        scene.background.contents = UIColor.secondarySystemBackground
-        return scene
-    }
-
     static func usdz(_ plan: FloorPlan) throws -> URL {
         let url = try PlanFiles.write(Data(), plan: plan, type: "usdz")
         try FileManager.default.removeItem(at: url)

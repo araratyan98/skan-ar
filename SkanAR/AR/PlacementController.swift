@@ -40,7 +40,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
         self.library = library
         current = item
         super.init()
-        arView.scene.addAnchor(world)
+        arView.automaticallyConfigureSession = false
         addGestures()
         addCoaching()
     }
@@ -55,6 +55,7 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
             configuration.frameSemantics.insert(.personSegmentationWithDepth)
         }
+        if world.scene == nil { arView.scene.addAnchor(world) }
         arView.session.run(configuration)
         applyOcclusion()
         arView.environment.lighting.intensityExponent = brightness
@@ -63,6 +64,8 @@ final class PlacementController: NSObject, ObservableObject, UIGestureRecognizer
 
     func stop() {
         arView.session.pause()
+        // A view that is still alive must not start the camera again behind a new scan.
+        arView.scene.anchors.removeAll()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 

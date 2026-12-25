@@ -1,3 +1,4 @@
+import AVFoundation
 import RealityKit
 import SwiftUI
 
@@ -39,6 +40,8 @@ final class CaptureFlow: ObservableObject {
     private let id: UUID
     private let library: ScanLibrary
     private let resuming: Bool
+    private var lastState: ObjectCaptureSession.CaptureState?
+    private var cameraAttempts = 0
     private var started = false
     private var closed = false
     private var watchers: [Task<Void, Never>] = []
@@ -53,15 +56,41 @@ final class CaptureFlow: ObservableObject {
     }
 
     func start() {
-        guard !started else { return }
+        // The system may hide and show the screen once while it opens.
+        guard !started || closed else { return }
+        if case .done = phase { return }
         started = true
+        closed = false
         UIApplication.shared.isIdleTimerDisabled = true
-        if resuming { build() } else { startCapture() }
+        // Photos that already exist are never thrown away for a new start.
+        let hasPhotos = library.pending().contains { $0.id == id }
+        if resuming || hasPhotos { build() } else { connectCamera() }
     }
 
     // MARK: Capture
 
+    /// A camera that a previous screen has just let go of needs a moment.
+    func connectCamera() {
+        let access = AVCaptureDevice.authorizationStatus(for: .video)
+        if access == .denied || access == .restricted {
+            phase = .failed("Տեսախցիկը արգելված է։ Միացրու՝ Settings → Skan AR → Camera")
+            return
+        }
+        session?.cancel()
+        releaseSession()
+        phase = .preparing
+        let pause = cameraAttempts == 0 ? 0.3 : 1.2
+        cameraAttempts += 1
+        builder = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(pause))
+            guard let self, !Task.isCancelled, !self.closed else { return }
+            self.startCapture()
+        }
+    }
+
     private func startCapture() {
+        // A failed attempt may have left files that would stop the next one.
+        library.discardWork(id)
         do {
             try library.prepareWork(id)
         } catch {
@@ -74,12 +103,49 @@ final class CaptureFlow: ObservableObject {
         self.session = session
         watch(session)
         session.start(imagesDirectory: library.imagesFolder(id), configuration: configuration)
+        handle(session.state, from: session)
+        watchers.append(Task { [weak self] in await self?.supervise(session) })
+    }
+
+    /// Update messages can be missed, for example one sent before anyone listened. Reading
+    /// the state directly as well means the screen can never wait for a lost message.
+    private func supervise(_ session: ObjectCaptureSession) async {
+        let begin = ContinuousClock.now
+        while !Task.isCancelled, self.session === session {
+            handle(session.state, from: session)
+            guard self.session === session else { return }
+            if photoCount != session.numberOfShotsTaken { photoCount = session.numberOfShotsTaken }
+            if canShoot != session.canRequestImageCapture { canShoot = session.canRequestImageCapture }
+            if phase == .preparing, ContinuousClock.now - begin > .seconds(12) {
+                cameraDidNotStart(session)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
+    private func cameraDidNotStart(_ session: ObjectCaptureSession) {
+        if cameraAttempts < 2 {
+            connectCamera()
+            return
+        }
+        let details = "\(session.state), \(session.cameraTracking)"
+        session.cancel()
+        releaseSession()
+        phase = .failed("Տեսախցիկը չմիացավ։ Փակիր տեսախցիկ օգտագործող մյուս հավելվածներն ու տեսազանգերը և նորից փորձիր։\n(\(details))")
+    }
+
+    var canRetryCamera: Bool { !resuming && !canFinish }
+
+    func retryCamera() {
+        cameraAttempts = 0
+        connectCamera()
     }
 
     private func watch(_ session: ObjectCaptureSession) {
         watchers = [
             Task { [weak self] in
-                for await state in session.stateUpdates { self?.handle(state) }
+                for await state in session.stateUpdates { self?.handle(state, from: session) }
             },
             Task { [weak self] in
                 for await feedback in session.feedbackUpdates { self?.handle(feedback) }
@@ -98,8 +164,9 @@ final class CaptureFlow: ObservableObject {
         ]
     }
 
-    private func handle(_ state: ObjectCaptureSession.CaptureState) {
-        guard !closed else { return }
+    private func handle(_ state: ObjectCaptureSession.CaptureState, from source: ObjectCaptureSession) {
+        guard !closed, source === session, state != lastState else { return }
+        lastState = state
         switch state {
         case .initializing: phase = .preparing
         case .ready: phase = .aiming
@@ -174,6 +241,7 @@ final class CaptureFlow: ObservableObject {
     private func releaseSession() {
         watchers.forEach { $0.cancel() }
         watchers = []
+        lastState = nil
         session = nil
     }
 

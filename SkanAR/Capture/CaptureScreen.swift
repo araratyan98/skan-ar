@@ -71,7 +71,12 @@ struct CaptureScreen: View {
     @ViewBuilder private var controls: some View {
         switch flow.phase {
         case .preparing:
-            ProgressView("Տեսախցիկը միանում է…")
+            VStack(spacing: 10) {
+                ProgressView("Տեսախցիկը միանում է…")
+                Text("Ուղղիր առարկային ու հեռախոսը դանդաղ շարժիր").font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(20)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
         case .aiming:
             message("Առարկան պահիր կենտրոնում")
             mainButton("Ընտրել առարկան", icon: "viewfinder", action: flow.selectObject)
@@ -174,6 +179,9 @@ struct CaptureScreen: View {
             Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if flow.canFinish {
                 mainButton("Նորից փորձել 3D-ն", icon: "arrow.clockwise", action: flow.build)
+            }
+            if flow.canRetryCamera {
+                mainButton("Նորից միացնել տեսախցիկը", icon: "arrow.clockwise", action: flow.retryCamera)
             }
             sideButton("Փակել", icon: "xmark") { dismiss() }
         }

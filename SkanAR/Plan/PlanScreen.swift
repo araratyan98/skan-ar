@@ -1,4 +1,3 @@
-import SceneKit
 import SwiftUI
 
 struct PlanScreen: View {
@@ -68,7 +67,7 @@ struct PlanScreen: View {
                     editingWall = plan.walls.first { $0.id == wall }
                 }
             } else {
-                SceneView(scene: PlanScene.preview(plan), options: [.allowsCameraControl, .autoenablesDefaultLighting])
+                ModelViewer(version: plan, yaw: 0.45, pitch: 0.85) { PlanScene.make(plan) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -231,72 +230,6 @@ private struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-/// Zoomable drawing; tapping a wall opens its measurements.
-private struct PlanCanvas: View {
-    let plan: FloorPlan
-    let selected: UUID?
-    let onTap: (UUID) -> Void
-    @Environment(\.colorScheme) private var scheme
-    @State private var zoom: CGFloat = 1
-    @State private var move = CGSize.zero
-    @GestureState private var pinch: CGFloat = 1
-    @GestureState private var drag = CGSize.zero
-
-    var body: some View {
-        GeometryReader { space in
-            let drawing = self.drawing(in: space.size)
-            PlanUIView(drawing: drawing)
-                .contentShape(Rectangle())
-                .onTapGesture { point in
-                    if let wall = drawing.wall(at: point) { onTap(wall) }
-                }
-                .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
-                    .onEnded { move.width += $0.translation.width; move.height += $0.translation.height })
-                .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
-                    .onEnded { zoom = min(max(zoom * $0.magnification, 0.5), 8) })
-        }
-        .overlay(alignment: .topTrailing) {
-            if zoom != 1 || move != .zero {
-                Button { zoom = 1; move = .zero } label: {
-                    Image(systemName: "arrow.up.left.and.down.right.magnifyingglass").padding(10)
-                        .background(.regularMaterial, in: Circle())
-                }
-                .padding(10).accessibilityLabel("Ամբողջը ցույց տալ")
-            }
-        }
-    }
-
-    private func drawing(in size: CGSize) -> PlanDrawing {
-        let area = CGRect(origin: .zero, size: size).insetBy(dx: 52, dy: 52)
-        let base = PlanDrawing(plan: plan, area: area)
-        let shifted = area.offsetBy(dx: move.width + drag.width, dy: move.height + drag.height)
-        var result = PlanDrawing(plan: plan, area: shifted, scale: base.scale * zoom * pinch,
-                                 selected: selected, dark: scheme == .dark)
-        result.textScale = 1.3
-        return result
-    }
-}
-
-private struct PlanUIView: UIViewRepresentable {
-    let drawing: PlanDrawing
-
-    final class Canvas: UIView {
-        var drawing: PlanDrawing? { didSet { setNeedsDisplay() } }
-        override func draw(_ rect: CGRect) { drawing?.draw() }
-    }
-
-    func makeUIView(context: Context) -> Canvas {
-        let view = Canvas()
-        view.contentMode = .redraw
-        return view
-    }
-
-    func updateUIView(_ view: Canvas, context: Context) {
-        view.backgroundColor = drawing.dark ? UIColor(white: 0.07, alpha: 1) : .white
-        view.drawing = drawing
-    }
 }
 
 /// Exact length, doors and windows of one wall.

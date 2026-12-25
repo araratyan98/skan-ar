@@ -152,7 +152,7 @@ final class MeasureController: NSObject, ObservableObject {
         self.mode = mode
         super.init()
         for part in [drawn, liveLine, liveDot] { world.addChild(part) }
-        arView.scene.addAnchor(world)
+        arView.automaticallyConfigureSession = false
         let coaching = ARCoachingOverlayView(frame: arView.bounds)
         coaching.session = arView.session
         coaching.goal = mode == .outline ? .horizontalPlane : .tracking
@@ -166,6 +166,7 @@ final class MeasureController: NSObject, ObservableObject {
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             configuration.sceneReconstruction = .mesh
         }
+        if world.scene == nil { arView.scene.addAnchor(world) }
         arView.session.run(configuration)
         updates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in self?.tick() }
         UIApplication.shared.isIdleTimerDisabled = true
@@ -174,6 +175,7 @@ final class MeasureController: NSObject, ObservableObject {
     func stop() {
         updates = nil
         arView.session.pause()
+        arView.scene.anchors.removeAll()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
