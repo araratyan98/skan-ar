@@ -15,8 +15,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
         run: |
-          brew install xcodegen
-          xcodegen generate
+          # Homebrew compiles XcodeGen from source on Intel, so use the official binary.
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download//xcodegen.zip
+          echo "a9d4346494aafd1327d0f4c82a424ba3709c88249489851215ac4b8df1e6cb0f  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build without signing
         run: |
           set -o pipefail
