@@ -15,8 +15,8 @@ enum SceneSnapshot {
         node.camera?.projectionDirection = .vertical
         node.camera?.zNear = Double(orbit.radius * 0.01)
         node.camera?.zFar = Double(orbit.radius * 30)
-        // The ball around a flat room leaves much empty paper, so step a little closer.
-        let far = orbit.distance(fieldOfView: view, aspect: Float(size.width / size.height)) * 0.8
+        // The ball around a flat room leaves much empty paper, so step slightly closer.
+        let far = orbit.distance(fieldOfView: view, aspect: Float(size.width / size.height)) * 0.96
         let place = (low + high) / 2 + orbit.back * far
         node.simdTransform = simd_float4x4(SIMD4(orbit.right, 0), SIMD4(orbit.up, 0), SIMD4(orbit.back, 0), SIMD4(place, 1))
         scene.rootNode.addChildNode(node)

@@ -258,7 +258,7 @@ private struct MenuCard: View {
                 Text(isEnabled ? detail : "Պետք է LiDAR-ով iPhone Pro").font(isLarge ? .subheadline : .caption).opacity(0.85)
             }
             .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: isLarge ? 100 : 96, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: isLarge ? 100 : 96, maxHeight: isLarge ? nil : .infinity, alignment: .leading)
             .padding(18)
             .foregroundStyle(.white)
             .background(LinearGradient(colors: colours, startPoint: .topLeading, endPoint: .bottomTrailing),

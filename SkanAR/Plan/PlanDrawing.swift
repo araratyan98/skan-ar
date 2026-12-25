@@ -218,9 +218,14 @@ struct PlanDrawing {
             path.lineWidth = 0.7
             UIColor.systemPurple.setStroke()
             path.stroke()
-            // A third of the way along, where crossing diagonals leave each other room.
+            // Off the middle, where crossing diagonals leave each other room, and clear of the area.
+            let middle = plan.labelPoint.map(page)
+            let part = [0.3, 0.7, 0.22, 0.78].first { part in
+                let spot = page(a + (b - a) * part)
+                return middle.map { abs($0.x - spot.x) > 62 * textScale || abs($0.y - spot.y) > 18 * textScale } ?? true
+            } ?? 0.3
             let text = label(String(format: "%.2f", diagonal.length), size: 8, colour: .systemPurple, bold: true), size = text.size()
-            let spot = page(a + (b - a) * 0.3)
+            let spot = page(a + (b - a) * part)
             paper.setFill()
             UIRectFill(CGRect(x: spot.x - size.width / 2 - 2, y: spot.y - size.height / 2, width: size.width + 4, height: size.height))
             put(text, at: spot, angle: 0)
@@ -376,6 +381,12 @@ struct PlanDrawing {
             let spot = page(place)
             taken.append(CGRect(x: spot.x - 45 * textScale, y: spot.y - 12 * textScale, width: 90 * textScale, height: 24 * textScale))
         }
+        if showsAngles {
+            for (text, place) in angleMarks() {
+                let size = text.size()
+                taken.append(CGRect(x: place.x - size.width / 2, y: place.y - size.height / 2, width: size.width, height: size.height))
+            }
+        }
         for mark in recessMarks() {
             let size = mark.text.size(), isFlat = abs(cos(mark.angle)) > 0.7
             let width = isFlat ? size.width : size.height, height = isFlat ? size.height : size.width
@@ -482,7 +493,12 @@ struct PlanDrawing {
     }
 
     private func drawAngles() {
-        guard let loop = plan.loop else { return }
+        for (text, place) in angleMarks() { put(text, at: place, angle: 0) }
+    }
+
+    private func angleMarks() -> [(NSAttributedString, CGPoint)] {
+        guard let loop = plan.loop else { return [] }
+        var result: [(NSAttributedString, CGPoint)] = []
         let angles = plan.angles
         for position in loop.indices {
             guard let angle = angles[loop[position]] else { continue }
@@ -493,9 +509,9 @@ struct PlanDrawing {
             if angle > 180 { inside = PlanPoint(x: -inside.x, y: -inside.y) }
             // Right angles go without saying; only the others are worth a number.
             guard abs(angle - 90) > 0.05, abs(angle - 270) > 0.05 else { continue }
-            put(label(String(format: "%.1f°", angle), size: 7.5, colour: .systemRed),
-                at: page(here + inside * Double(20 * textScale / scale)), angle: 0)
+            result.append((label(String(format: "%.1f°", angle), size: 7.5, colour: .systemRed), page(here + inside * Double(20 * textScale / scale))))
         }
+        return result
     }
 
     private func drawArea(_ area: Double) {
