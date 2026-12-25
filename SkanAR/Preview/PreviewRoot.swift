@@ -18,6 +18,7 @@ struct PreviewRoot: View {
             case "quality": QualitySheet { _ in }
             case "car": CarSheet {}
             case "room": RoomSheet { _ in }
+            case "dump": Text("PDF").onAppear(perform: Self.dump)
             case "space": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots) }
             case "section": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots, tab: .section) }
             case "space3d": NavigationStack { SpaceScreen(space: Self.space, dots: SpaceDots([]), tab: .model) }
@@ -45,6 +46,16 @@ struct PreviewRoot: View {
         var item = try store.library.finish(id, name: "Բամպեր", size: ModelSize(width: 1.6, height: 0.45, depth: 0.3), keepPhotos: true)
         item.references = [ScaleReference(onModel: 0.5, real: 0.503), ScaleReference(onModel: 1.2, real: 1.2061)]
         store.update(item)
+    }
+
+    /// Leaves the real files where the cloud build can pick them up.
+    static func dump() {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let plan = space.plan(at: 1.2)
+        let files = SpaceFiles(space: space, level: 1.2, cutX: 0.8, cutZ: 1.3, weak: [plan.walls[2].id], confirmed: 0.86)
+        try? files.pdf.write(to: folder.appendingPathComponent("room.pdf"))
+        try? PlanFiles.pdf(square).write(to: folder.appendingPathComponent("plan.pdf"))
+        try? Data().write(to: folder.appendingPathComponent("done"))
     }
 
     /// Like a real store room: two parts with piers between them and a beam along one wall.

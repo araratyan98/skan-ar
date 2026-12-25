@@ -89,10 +89,17 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in space section cover spacepdf side; do
+          for screen in space; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
-            sleep 12
+            sleep 15
             xcrun simctl io "$SIM" screenshot $screen.png
             sips -s format jpeg -s formatOptions 60 --resampleWidth 560 $screen.png --out $screen.jpg > /dev/null
             echo "SHOT-BEGIN $screen"; base64 -i $screen.jpg | fold -w 1000; echo; echo "SHOT-END"
+          done
+          xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen dump
+          docs="$(xcrun simctl get_app_container "$SIM" am.skanar.app data)/Documents"
+          for second in $(seq 90); do [ -f "$docs/done" ] && break; sleep 1; done
+          ls -la "$docs"
+          for file in room plan; do
+            echo "SHOT-BEGIN $file.pdf"; base64 -i "$docs/$file.pdf" | fold -w 1000; echo; echo "SHOT-END"
           done

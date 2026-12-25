@@ -97,8 +97,14 @@ struct PlanDrawing {
         path.stroke()
         let long = CGFloat(max(beam.width, beam.depth)) * scale
         let size = String(format: "Հեծան %.0f×%.0f, h %.2f", beam.across * 100, beam.drop * 100, beam.bottom)
-        let text = label(beam.isBeam ? size : String(format: "h %.2f", beam.bottom), size: 7.5, colour: ink.withAlphaComponent(0.85), bold: true)
-        if text.size().width < long { put(text, at: page(beam.middle), angle: beam.width >= beam.depth ? 0 : -.pi / 2) }
+        let short = String(format: "%.0f×%.0f", beam.across * 100, beam.drop * 100), height = String(format: "h %.2f", beam.bottom)
+        // The fullest wording that fits along the beam.
+        for words in beam.isBeam ? [size, short + ", " + height, short] : ["Ցածր առաստաղ " + height, height] {
+            let text = label(words, size: 7.5, colour: ink.withAlphaComponent(0.85), bold: true)
+            guard text.size().width < long - 6 else { continue }
+            put(text, at: page(beam.middle), angle: beam.width >= beam.depth ? 0 : -.pi / 2)
+            break
+        }
     }
 
     private func drawWeakWalls() {
@@ -322,9 +328,21 @@ struct PlanDrawing {
             if let best {
                 result.append(best.dimension)
                 taken.append(best.dimension.frame)
+                if best.dimension.gap > 0 { taken += lines(of: best.dimension) }
             }
         }
         return result
+    }
+
+    /// Room taken by the dimension line and the two lines leading to it.
+    private func lines(of item: Dimension) -> [CGRect] {
+        let (a, b) = plan.ends(item.wall), out = plan.outward(item.wall)
+        let away = out * (Double(item.gap / scale) + Self.wallThickness)
+        return [(a + away, b + away), (a, a + away), (b, b + away)].map { from, to in
+            let first = page(from), second = page(to)
+            return CGRect(x: min(first.x, second.x) - 2, y: min(first.y, second.y) - 2,
+                          width: abs(first.x - second.x) + 4, height: abs(first.y - second.y) + 4)
+        }
     }
 
     private static func shared(_ a: CGRect, _ b: CGRect) -> CGFloat {
