@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D տուր</title>
+<style>
+:root { --accent: #f5c518; --on-accent: #111; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0c0d10; color: #fff; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#view:active { cursor: grabbing; }
+button, a { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; text-decoration: none; }
+button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.glass { background: rgba(18, 19, 23, .72); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border: 1px solid rgba(255, 255, 255, .1); }
+header { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; gap: 8px; align-items: flex-start; pointer-events: none; }
+header > * { pointer-events: auto; }
+#title { border-radius: 16px; padding: 10px 16px; font-weight: 700; max-width: calc(100% - 70px); overflow-wrap: anywhere; }
+#language { margin-left: auto; border-radius: 16px; min-width: 48px; min-height: 44px; font-weight: 700; }
+#here { position: fixed; top: calc(68px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); border-radius: 99px; padding: 8px 18px; font-weight: 700; white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis; }
+.above #here, .sheet-open #action { display: none; }
+footer { position: fixed; bottom: calc(12px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px); }
+#action { background: var(--accent); color: var(--on-accent); border-radius: 99px; padding: 13px 28px; font-weight: 800; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+nav { display: flex; border-radius: 22px; padding: 5px; }
+nav button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 74px; min-height: 52px; padding: 7px 8px; border-radius: 17px; font-size: 12px; }
+nav button:hover, nav button.on { background: rgba(255, 255, 255, .13); }
+nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.above #measure { opacity: .4; }
+.above #from-above, #measure.on { color: var(--accent); }
+.sheet { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(100px + env(safe-area-inset-bottom)); width: min(560px, calc(100vw - 24px)); max-height: 62vh; overflow: auto; border-radius: 22px; padding: 18px; }
+.close { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; font-size: 22px; }
+#list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.sheet h2 { margin: 2px 44px 14px 0; font-size: 19px; overflow-wrap: anywhere; }
+.place { text-align: left; padding: 0; }
+.picture { display: block; aspect-ratio: 4 / 3; border-radius: 14px; background: #2a2c33 center / 420% auto; margin-bottom: 7px; }
+#tag p { margin: 0 0 14px; white-space: pre-line; overflow-wrap: anywhere; }
+#tag-link { display: inline-block; background: var(--accent); color: var(--on-accent); border-radius: 99px; padding: 10px 20px; font-weight: 700; }
+#tag-remove { color: #ff8d85; padding: 10px 14px; }
+#pins { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.pin { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; pointer-events: auto; }
+.pin::after { content: ""; position: absolute; inset: 11px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
+#note { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); border-radius: 18px; padding: 12px 22px; font-size: 20px; font-weight: 700; pointer-events: none; }
+#loading { position: fixed; inset: 0; display: grid; place-content: center; background: #0c0d10; }
+#loading i { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .15); border-top-color: var(--accent); animation: turn 1s linear infinite; }
+.busy #view { cursor: progress; }
+@keyframes turn { to { transform: rotate(1turn); } }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D"></canvas>
+<div id="pins"></div>
+<header><div id="title" class="glass"></div><button id="language" class="glass" aria-label="Language"></button></header>
+<div id="here" class="glass" hidden></div>
+<div id="note" class="glass" role="status" hidden></div>
+<section id="panel" class="sheet glass" hidden><button id="close-list" class="close" aria-label="×">×</button><h2 data-say="places"></h2><div id="list"></div></section>
+<section id="tag" class="sheet glass" hidden><button id="close-tag" class="close" aria-label="×">×</button><h2 id="tag-title"></h2><p id="tag-text"></p><a id="tag-link" target="_blank" rel="noopener" data-say="more"></a><button id="tag-remove" data-say="remove"></button></section>
+<footer>
+  <a id="action" class="button" target="_blank" rel="noopener" hidden></a>
+  <nav class="glass">
+    <button id="open-list"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span data-say="places"></span></button>
+    <button id="from-above"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg><span data-say="above"></span></button>
+    <button id="measure"><svg viewBox="0 0 24 24"><path d="M3 16L16 3l5 5L8 21zM8 11l2 2M11 8l3 3M14 5l2 2M5 14l3 3"/></svg><span data-say="measure"></span></button>
+    <button id="full"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span data-say="full"></span></button>
+  </nav>
+</footer>
+<div id="loading"><i></i></div>
+<script src="tour.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

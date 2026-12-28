@@ -15,8 +15,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run tests
         run: |
-          swiftc -O $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift Tests/SpaceSimulation.swift -o "$RUNNER_TEMP/t"
+          swiftc -O $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/main.swift Tests/SpaceSimulation.swift -o "$RUNNER_TEMP/t" &
+          swiftc -O $(ls SkanAR/Core/*.swift | grep -v ScanStore) Tests/Tour/*.swift -o "$RUNNER_TEMP/tour" &
+          wait
           "$RUNNER_TEMP/t"
+          "$RUNNER_TEMP/tour"
           swiftc -parse-as-library SkanAR/Core/MeshFiles.swift SkanAR/Viewer/SceneMesh.swift \
             Tests/SceneMeshTest.swift -o "$RUNNER_TEMP/m"
           "$RUNNER_TEMP/m"
@@ -54,6 +57,7 @@ jobs:
           done
           lipo -archs $app/SkanAR | grep -qw arm64
           test -f $app/Assets.car
+          test -f $app/TourSite/viewer.js
           ls $app
       - uses: actions/upload-artifact@v4
         with:
@@ -89,7 +93,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in home hand surveyed check; do
+          for screen in home tourstart tour toursettings; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 15
             xcrun simctl io "$SIM" screenshot $screen.png

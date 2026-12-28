@@ -21,6 +21,9 @@ struct PreviewRoot: View {
             case "hand": HandSheet { _ in }
             case "check": CheckSheet(plan: Self.surveyed) { _, _ in }
             case "surveyed": NavigationStack { PlanScreen(plan: Self.surveyed) }
+            case "tourstart": TourSheet {}
+            case "tour": NavigationStack { TourScreen(tour: Self.tour(in: store)) }
+            case "toursettings": NavigationStack { TourScreen(tour: Self.tour(in: store), showsSettings: true) }
             case "dump": Text("PDF").onAppear(perform: Self.dump)
             case "space": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots) }
             case "section": NavigationStack { SpaceScreen(space: Self.space, dots: Self.dots, tab: .section) }
@@ -38,6 +41,38 @@ struct PreviewRoot: View {
             if store.plans.isEmpty { store.save(Self.square) }
             if store.items.isEmpty { try? addSample() }
         }
+    }
+
+    /// Two spots in a painted room.
+    static func tour(in store: ScanStore) -> Tour {
+        if let old = store.library.tours().first { return old }
+        let low = SIMD3<Float>(0, 0, 0), high = SIMD3<Float>(7, 2.8, 5)
+        var tour = Tour(name: "Փորձնական խանութ", buttonText: "Պատվիրել", buttonLink: "example.com")
+        for (index, eye) in [SIMD3<Float>(2, 1.4, 2.5), SIMD3<Float>(4.5, 1.4, 2.5)].enumerated() {
+            func trace(_ way: SIMD3<Float>) -> (far: Float, colour: SIMD3<Float>) {
+                var far = Float.infinity, face = 0
+                for axis in 0..<3 where abs(way[axis]) > 1e-5 {
+                    let wall = way[axis] > 0 ? high[axis] : low[axis], there = (wall - eye[axis]) / way[axis]
+                    if there < far { far = there; face = axis }
+                }
+                let spot = eye + way * far, a = face == 0 ? spot.z : spot.x, b = face == 1 ? spot.z : spot.y
+                let isDark = (Int(a * 2) + Int(b * 2)) % 2 == 0
+                let colour = [SIMD3<Float>(230, 214, 180), way.y < 0 ? SIMD3<Float>(150, 104, 66) : SIMD3<Float>(240, 240, 240), SIMD3<Float>(120, 160, 190)][face]
+                return (far, colour * (isDark ? 0.8 : 1))
+            }
+            var picture = PixelImage(width: 1024, height: 512, bytes: [UInt8](repeating: 255, count: 1024 * 512 * 4)), depth: [Float] = []
+            for row in 0..<512 { for column in 0..<1024 {
+                let seen = trace(PanoramaBuilder.direction((Float(column) + 0.5) / 1024, (Float(row) + 0.5) / 512))
+                for part in 0..<3 { picture.bytes[(row * 1024 + column) * 4 + part] = UInt8(seen.colour[part]) }
+                if row % 2 == 0, column % 2 == 0 { depth.append(seen.far) }
+            } }
+            let data = TourPictures.jpeg(picture, quality: 0.8) ?? Data()
+            try? store.library.savePhotos(of: index + 1, in: tour.id, large: data, small: data, depth: depth)
+            tour.points.append(.init(id: index + 1, name: ["Մուտք", "Դրամարկղ"][index], eye: [eye.x, eye.y, eye.z], floor: 0, look: .pi / 2))
+        }
+        tour.tags = [.init(title: "Վաճառասեղան", text: "Բաց է 10:00-20:00", place: [7, 1.2, 2.2])]
+        try? store.library.save(tour)
+        return tour
     }
 
     private func addSample() throws {

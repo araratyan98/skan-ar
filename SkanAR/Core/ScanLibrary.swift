@@ -188,6 +188,43 @@ struct ScanLibrary {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
+    // MARK: Walkable tours: root/Tours/<id>/tour.json and site/, which is a finished website
+
+    private var toursFolder: URL { root.appendingPathComponent("Tours", isDirectory: true) }
+    func tourFolder(_ id: UUID) -> URL { toursFolder.appendingPathComponent(id.uuidString, isDirectory: true) }
+    func tourSite(_ id: UUID) -> URL { tourFolder(id).appendingPathComponent("site", isDirectory: true) }
+
+    func save(_ tour: Tour) throws {
+        try files.createDirectory(at: tourSite(tour.id), withIntermediateDirectories: true)
+        try JSONEncoder().encode(tour).write(to: tourFolder(tour.id).appendingPathComponent("tour.json"), options: .atomic)
+        try tour.script().write(to: tourSite(tour.id).appendingPathComponent("tour.js"), options: .atomic)
+    }
+
+    func deleteTour(_ id: UUID) throws { try files.removeItem(at: tourFolder(id)) }
+
+    func tours() -> [Tour] {
+        ids(in: toursFolder)
+            .compactMap { try? JSONDecoder().decode(Tour.self, from: Data(contentsOf: tourFolder($0).appendingPathComponent("tour.json"))) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Two sizes of a point's picture, as files that a page may read even without a server.
+    func savePhotos(of point: Int, in tour: UUID, large: Data, small: Data, depth: [Float]) throws {
+        let folder = tourSite(tour).appendingPathComponent("photos", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try small.write(to: folder.appendingPathComponent("\(point).jpg"), options: .atomic)
+        try TourFile.script("\(point)-s", photo: small, depth: depth).write(to: folder.appendingPathComponent("\(point)-s.js"), options: .atomic)
+        try TourFile.script("\(point)", photo: large, depth: nil).write(to: folder.appendingPathComponent("\(point).js"), options: .atomic)
+    }
+
+    func tourPicture(_ point: Int, in tour: UUID) -> URL { tourSite(tour).appendingPathComponent("photos/\(point).jpg") }
+
+    func deletePhotos(of point: Int, in tour: UUID) {
+        for name in ["\(point).jpg", "\(point)-s.js", "\(point).js"] {
+            try? files.removeItem(at: tourSite(tour).appendingPathComponent("photos/" + name))
+        }
+    }
+
     private func ids(in directory: URL) -> [UUID] {
         ((try? files.contentsOfDirectory(atPath: directory.path)) ?? []).compactMap(UUID.init(uuidString:))
     }

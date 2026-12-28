@@ -4,3 +4,4 @@ Payload/
 *.xcodeproj
 SkanAR/Info.plist
 .DS_Store
+node_modules/

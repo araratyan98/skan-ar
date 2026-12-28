@@ -1,0 +1,8 @@
+{
+  "name": "skan-ar-tour-viewer",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": { "build": "esbuild src/main.js --bundle --minify --format=iife --target=safari15,chrome95 --legal-comments=eof --outfile=../SkanAR/TourSite/viewer.js" },
+  "dependencies": { "three": "0.188.0" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}

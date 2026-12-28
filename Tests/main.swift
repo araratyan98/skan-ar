@@ -156,8 +156,8 @@ check(abs(Rays.height(origin: eye, direction: SIMD3(0.6, 0.36, 0), above: SIMD3(
 // A 200 × 100 × 50 mm box (width x, height y, depth z), standing upright.
 var box = TriangleMesh()
 for x in [Float(0), 0.2] { for y in [Float(0), 0.1] { for z in [Float(0), 0.05] { box.points.append(SIMD3(x, y, z)) } } }
-box.triangles = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
-                 (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)].map { SIMD3(Int32($0.0), Int32($0.1), Int32($0.2)) }
+let boxCorners: [[Int32]] = [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]
+box.triangles = boxCorners.map { SIMD3<Int32>($0[0], $0[1], $0[2]) }
 let stl = MeshFiles.stl(box, scale: 1.01)
 check(stl.count == 84 + 12 * 50, "STL has the right size")
 try stl.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "skanar-test.stl"))

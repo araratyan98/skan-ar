@@ -10,6 +10,7 @@ struct HomeScreen: View {
         case survey
         case outline
         case ruler
+        case tour
 
         var id: String {
             switch self {
@@ -20,6 +21,7 @@ struct HomeScreen: View {
             case .survey: "survey"
             case .outline: "outline"
             case .ruler: "ruler"
+            case .tour: "tour"
             }
         }
     }
@@ -28,6 +30,7 @@ struct HomeScreen: View {
         case scan(UUID)
         case plan(UUID)
         case space(UUID)
+        case tour(UUID)
     }
 
     @EnvironmentObject private var store: ScanStore
@@ -38,6 +41,7 @@ struct HomeScreen: View {
     @State private var choosingRoom = false
     @State private var choosingHand = false
     @State private var calibrating = false
+    @State private var preparingTour = false
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
 
@@ -47,6 +51,7 @@ struct HomeScreen: View {
                 VStack(alignment: .leading, spacing: 14) {
                     menu
                     ForEach(store.pending) { scan in pendingRow(scan) }
+                    if !store.tours.isEmpty { section("3D տուրեր") { tours } }
                     if !store.plans.isEmpty || !store.spaces.isEmpty { section("Հատակագծեր") { plans } }
                     if !store.items.isEmpty { section("3D առարկաներ") { scans } }
                 }
@@ -76,6 +81,12 @@ struct HomeScreen: View {
             HandSheet { turning in
                 choosingHand = false
                 open(turning ? .survey : .outline)
+            }
+        }
+        .sheet(isPresented: $preparingTour) {
+            TourSheet {
+                preparingTour = false
+                open(.tour)
             }
         }
         .sheet(isPresented: $calibrating) { CalibrationSheet() }
@@ -113,6 +124,10 @@ struct HomeScreen: View {
                      icon: "scope", colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)],
                      isLarge: true) { choosingHand = true }
                 .disabled(!SpaceScanScreen.isSupported)
+            MenuCard(title: "3D տուր", detail: "Խանութ, հյուրանոց, տուն. մեջը քայլում են՝ հեռախոսով կամ կայքում",
+                     icon: "figure.walk.motion", colours: [Color(red: 0.72, green: 0.3, blue: 0.02), Color(red: 0.44, green: 0.14, blue: 0.04)],
+                     isLarge: true) { preparingTour = true }
+                .disabled(!TourScanScreen.isSupported)
             HStack(spacing: 14) {
                 MenuCard(title: "Առարկա", detail: "3D սկան՝ իրական չափով",
                          icon: "cube.transparent", colours: [Color(red: 0.86, green: 0.33, blue: 0.06), Color(red: 0.62, green: 0.14, blue: 0.1)]) { choosingQuality = true }
@@ -145,6 +160,11 @@ struct HomeScreen: View {
             MeasureScreen(mode: .outline, onDone: open)
         case .ruler:
             MeasureScreen(mode: .ruler) { _ in }
+        case .tour:
+            TourScanScreen(library: store.library) { tour in
+                store.reload()
+                path = [.tour(tour.id)]
+            }
         }
     }
 
@@ -162,6 +182,21 @@ struct HomeScreen: View {
         case .space(let id):
             if let space = store.spaces.first(where: { $0.id == id }) {
                 SpaceScreen(space: space, dots: store.library.dots(of: id))
+            }
+        case .tour(let id):
+            if let tour = store.tours.first(where: { $0.id == id }) { TourScreen(tour: tour) }
+        }
+    }
+
+    private var tours: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(store.tours) { tour in
+                NavigationLink(value: Place.tour(tour.id)) {
+                    card(tour.name, detail: "\(tour.points.count) կետ") {
+                        TourThumbnail(url: tour.first.map { store.library.tourPicture($0.id, in: tour.id) })
+                    }
+                }
+                .buttonStyle(.plain)
             }
         }
     }

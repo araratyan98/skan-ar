@@ -6,14 +6,19 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.6.0"
+    MARKETING_VERSION: "0.7.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   SkanAR:
     type: application
     platform: iOS
     scheme: {}
-    sources: [SkanAR]
+    sources:
+      - path: SkanAR
+        excludes: [TourSite]
+      - path: SkanAR/TourSite
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: am.skanar.app
