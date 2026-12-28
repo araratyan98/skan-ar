@@ -274,7 +274,7 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
             let camera = photo.camera, picture = photo.capturedImage
             writer.async {
                 let size = try? TourPictures.write(picture, to: url)
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     guard let self else { return }
                     guard let size else { self.missed(number); return }
                     self.keep(camera, depth, url, size, forward, number)

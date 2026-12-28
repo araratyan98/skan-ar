@@ -93,9 +93,14 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in home tourstart tour toursettings; do
+          for screen in tour home; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 15
+            if [ $screen = tour ]; then
+              docs="$(xcrun simctl get_app_container "$SIM" am.skanar.app data)/Documents"
+              for second in $(seq 24); do grep -q arrived "$docs/tour.log" && break; sleep 5; done
+              sleep 5; cat "$docs/tour.log" || true
+            fi
             xcrun simctl io "$SIM" screenshot $screen.png
             sips -s format jpeg -s formatOptions 60 --resampleWidth 560 $screen.png --out $screen.jpg > /dev/null
             echo "SHOT-BEGIN $screen"; base64 -i $screen.jpg | fold -w 1000; echo; echo "SHOT-END"

@@ -36,6 +36,7 @@ struct TourScreen: View {
         .overlay(alignment: .bottom) { if !hintSeen { hint } }
         .overlay { if isPacking { ProgressView("Պատրաստում եմ կայքը…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
         .navigationTitle(tour.name).navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.black, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar).toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Ուղարկել կայքը", systemImage: "square.and.arrow.up", action: pack).disabled(isPacking)
@@ -186,6 +187,9 @@ private struct TourPage: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+            #if targetEnvironment(simulator)
+            Self.note("\(body)")
+            #endif
             switch kind {
             case "arrived": if let point = body["point"] as? Int { onEvent(.arrived(point)) }
             case "spot": if let place = body["place"] as? [Double], place.count == 3 { onEvent(.spot(place.map { Float($0) })) }
@@ -193,6 +197,29 @@ private struct TourPage: UIViewRepresentable {
             default: break
             }
         }
+
+        #if targetEnvironment(simulator)
+        /// The cloud build reads what the page reported.
+        static func note(_ text: String) {
+            let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("tour.log")
+            let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            try? (old + "\(Date()) \(text)\n").write(to: file, atomically: true, encoding: .utf8)
+        }
+
+        func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+            Self.note("page loaded")
+            Task { @MainActor in
+                for _ in 0..<15 {
+                    let state = try? await view.evaluateJavaScript("JSON.stringify([typeof TOUR, window.TOUR_VIEW && TOUR_VIEW.state(), document.getElementById('loading').hidden, performance.now()])")
+                    Self.note("state \(state ?? "none")")
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+        }
+
+        func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { Self.note("failed \(error)") }
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { Self.note("not started \(error)") }
+        #endif
 
         /// Links of tags and of the button belong in Safari or the phone app.
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {

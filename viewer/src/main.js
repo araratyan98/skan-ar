@@ -578,4 +578,7 @@ async function open () {
   if (spinning) { spinning = false; walk(first, first.look || 0) }
 }
 window.TOUR_VIEW = { setTags, walkTo: id => walk(byId(id)), state: () => ({ above, point: current && current.id, walking: !!walking, yaw, pitch }), look: (y, p) => { yaw = y; pitch = p; aim(); draw() } }
-open().catch(() => { $('loading').textContent = say('lost') })
+open().catch(error => {
+  $('loading').textContent = say('lost')
+  if (editor) editor.postMessage({ kind: 'failed', text: String(error) })
+})
