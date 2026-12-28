@@ -68,7 +68,7 @@ jobs:
   preview:
     if: contains(github.event.head_commit.message, '[preview]')
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -93,7 +93,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in tour home; do
+          for screen in home tour; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 15
             if [ $screen = tour ]; then
