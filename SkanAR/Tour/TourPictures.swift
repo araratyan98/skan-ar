@@ -34,20 +34,34 @@ enum TourPictures {
 
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    /// Half of a 48 or 12 megapixel photo is already finer than the finished round picture.
-    static func write(_ buffer: CVPixelBuffer, to url: URL, width: CGFloat = 2016) throws -> (width: Int, height: Int) {
+    /// As fine as the wide lens draws: about sixty pixels for a degree, like a good eye.
+    static func write(_ buffer: CVPixelBuffer, to url: URL, width: CGFloat = 4032) throws -> (width: Int, height: Int) {
         let full = CIImage(cvPixelBuffer: buffer), scale = min(width / full.extent.width, 1)
         let image = full.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
         let size = CGRect(x: 0, y: 0, width: (full.extent.width * scale).rounded(.down), height: (full.extent.height * scale).rounded(.down))
         try context.writeJPEGRepresentation(of: image.cropped(to: size), to: url, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.92])
+                                            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.93])
         return (Int(size.width), Int(size.height))
     }
 
+    static let width = 16384
+    static let tilesAcross = 8
+
     /// Sews one round and leaves it in the tour's website.
     static func finish(_ shots: [PanoramaShot], photos: [URL], point: Int, tour: UUID, library: ScanLibrary, progress: @escaping (Double) -> Void) throws -> Panorama {
-        guard let result = PanoramaBuilder.build(shots, width: 8192, parts: 4, progress: progress, load: { index in autoreleasepool { read(photos[index]) } })
+        var failure: Error?
+        let tiles = PanoramaBuilder.Tiles(size: width / tilesAcross) { column, row, picture in
+            guard failure == nil else { return }
+            autoreleasepool {
+                do {
+                    guard let data = jpeg(picture, quality: 0.8) else { throw CocoaError(.fileWriteUnknown) }
+                    try library.saveTile(data, column: column, row: row, of: point, in: tour)
+                } catch { failure = error }
+            }
+        }
+        guard let result = PanoramaBuilder.build(shots, width: width, parts: 16, tiles: tiles, progress: progress, load: { index in autoreleasepool { read(photos[index]) } })
         else { throw CocoaError(.fileReadCorruptFile) }
+        if let failure { throw failure }
         try autoreleasepool {
             guard let large = jpeg(result.picture, quality: 0.75), let small = jpeg(result.picture, quality: 0.75, width: 1024)
             else { throw CocoaError(.fileWriteUnknown) }

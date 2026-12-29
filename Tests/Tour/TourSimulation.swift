@@ -10,6 +10,9 @@ struct Shop {
         (V(0.2, 0, 0.2), V(0.7, 1.8, 1.6), V(0.2, 0.42, 0.28))
     ]
 
+    /// Paints over a spot of a wall, for windows and fine print.
+    var paint: @Sendable (_ spot: V, _ face: Int) -> V? = { _, _ in nil }
+
     func trace(_ from: V, _ way: V) -> (far: Float, colour: V) {
         var best = Float.infinity, colour = V(0, 0, 0), face = 0, isSolid = false
         for axis in 0..<3 where abs(way[axis]) > 1e-6 {
@@ -28,6 +31,7 @@ struct Shop {
             if enter < leave, enter > 0.01, enter < best { best = enter; colour = solid.colour; face = side; isSolid = true }
         }
         let point = from + way * best
+        if !isSolid, let special = paint(point, face) { return (best, special) }
         let across = face == 0 ? point.z : point.x, up = face == 1 ? point.z : point.y
         if isSolid, face == 2, point.y > 0.2 {
             let column = (across * 8).rounded(.down), row = (up * 5).rounded(.down)
@@ -43,37 +47,61 @@ struct Shop {
 
     /// Photos as a hand would take them: on an arm, never quite aimed, with changing exposure,
     /// and a phone that knows its direction only to a third of a degree.
-    func round(at spot: V) -> Round {
+    /// `dark` adds a second, darker photo wherever the first is burnt out.
+    func round(at spot: V, width: Int = 756, dark: Bool = false) -> Round {
         var seed: UInt64 = 5, result = Round()
         func random() -> Float {
             seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
             return Float(seed % 100_000) / 50_000 - 1
         }
         func shake() -> V { V(random(), random(), random()) }
-        let width = 756, height = 567, focal: Float = 575, dw = 128, dh = 96, deepFocal: Float = 575 * 128 / 756
+        let height = width * 3 / 4, focal = Float(width) * 575 / 756, midX = Float(width) / 2, midY = Float(height) / 2, dw = 256, dh = 192, deepFocal: Float = 575 * 256 / 756
         for look in PanoramaGuide.looks {
             let ahead = PanoramaGuide.direction((turn: look.turn + random() * 3, rise: look.rise + random() * 2)), back = -ahead
             let side = Vector.cross(V(0, 1, 0), back), right = side / Vector.length(side), up = Vector.cross(back, right)
             // Held upright, the long side of the sensor points down.
             let axisX = -up, axisY = right, position = spot + V(ahead.x, 0, ahead.z) * 0.28 + shake() * 0.03, light = 1 + random() * 0.25
-            var bytes = [UInt8](repeating: 255, count: width * height * 4), depth = [Float](repeating: 0, count: dw * dh)
-            for row in 0..<height { for column in 0..<width {
-                let way = axisX * ((Float(column) - 378) / focal) - axisY * ((Float(row) - 283.5) / focal) - back
-                let seen = trace(position, way).colour * light
-                for part in 0..<3 { bytes[(row * width + column) * 4 + part] = UInt8(min(max(seen[part], 0), 1).squareRoot() * 255) }
-            } }
+            func photo(_ position: V, _ light: Float) -> PixelImage {
+                var bytes = [UInt8](repeating: 255, count: width * height * 4)
+                bytes.withUnsafeMutableBufferPointer { buffer in
+                    nonisolated(unsafe) let out = buffer
+                    DispatchQueue.concurrentPerform(iterations: height) { row in
+                        for column in 0..<width {
+                            let way = axisX * ((Float(column) - midX) / focal) - axisY * ((Float(row) - midY) / focal) - back
+                            let seen = trace(position, way).colour * light
+                            for part in 0..<3 { out[(row * width + column) * 4 + part] = UInt8(min(max(seen[part], 0), 1).squareRoot() * 255 + 0.5) }
+                        }
+                    }
+                }
+                return PixelImage(width: width, height: height, bytes: bytes)
+            }
+            var depth = [Float](repeating: 0, count: dw * dh)
             for row in 0..<dh { for column in 0..<dw {
-                let way = axisX * ((Float(column) - 64) / deepFocal) - axisY * ((Float(row) - 48) / deepFocal) - back, far = trace(position, way).far
+                let way = axisX * ((Float(column) - 128) / deepFocal) - axisY * ((Float(row) - 96) / deepFocal) - back, far = trace(position, way).far
                 depth[row * dw + column] = far < 5 ? far * (1 + random() * 0.006) : 0
             } }
             let frame = DepthFrame(width: dw, height: dh, depth: depth, confidence: [UInt8](repeating: 2, count: dw * dh), focalX: deepFocal, focalY: deepFocal,
-                                   centreX: 64, centreY: 48, axisX: axisX, axisY: axisY, axisZ: back, position: position)
+                                   centreX: 128, centreY: 96, axisX: axisX, axisY: axisY, axisZ: back, position: position)
             var shot = PanoramaShot(depth: frame, axisX: axisX, axisY: axisY, axisZ: back, position: position + shake() * 0.004,
-                                    focalX: focal, focalY: focal, centreX: 378, centreY: 283.5, width: width, height: height)
+                                    focalX: focal, focalY: focal, centreX: midX, centreY: midY, width: width, height: height)
             result.truth.append(shot)
+            result.truth[result.truth.count - 1].position = position
             shot.turn(by: shake() * 0.006)
             result.shots.append(shot)
-            result.photos.append(PixelImage(width: width, height: height, bytes: bytes))
+            result.photos.append(photo(position, light))
+            let burnt = stride(from: 0, to: result.photos[result.photos.count - 1].bytes.count, by: 4 * 97).filter { result.photos[result.photos.count - 1].bytes[$0] > 250 }.count
+            guard dark, burnt > 20 else { continue }
+            // Taken half a second later, so from a slightly different place.
+            var second = shot
+            let moved = shake() * 0.004
+            second.position += moved
+            second.isDark = true
+            var real = result.truth[result.truth.count - 1]
+            real.position += moved
+            real.isDark = true
+            result.truth.append(real)
+            result.shots.append(second)
+            result.photos.append(photo(position + moved, light / 5.6))
         }
         return result
     }
@@ -90,6 +118,12 @@ struct Shop {
         return (sum / Float(turns.count)).squareRoot() * 180 / .pi
     }
 
+    /// Usual distance in millimetres between where photos are thought to be and where they were.
+    static func away(_ shots: [PanoramaShot], _ truth: [PanoramaShot]) -> Float {
+        let ways = zip(shots, truth).map { $0.position - $1.position }, common = ways.reduce(V(repeating: 0), +) / Float(ways.count)
+        return (ways.reduce(Float(0)) { sum, way in sum + ((way - common) * (way - common)).sum() } / Float(ways.count)).squareRoot() * 1000
+    }
+
     /// Mean error of colour against what a single eye would have seen.
     func error(_ picture: Panorama) -> Float {
         let width = picture.picture.width, height = width / 2
@@ -104,5 +138,19 @@ struct Shop {
         } }
         // Only the common brightness is unknown.
         return pairs.reduce(Float(0)) { $0 + Vector.length($1.real - $1.got * (real / got)) } / Float(pairs.count)
+    }
+}
+
+final class TileStore {
+    private(set) var squares: [[Int]: PixelImage] = [:]
+    func put(_ column: Int, _ row: Int, _ picture: PixelImage) { squares[[column, row]] = picture }
+
+    func whole(width: Int, size: Int) -> [UInt8] {
+        var bytes: [UInt8] = []
+        for row in 0..<width / 2 { for column in 0..<width / size {
+            guard let square = squares[[column, row / size]] else { return [] }
+            bytes += square.bytes[row % size * size * 4..<(row % size + 1) * size * 4]
+        } }
+        return bytes
     }
 }

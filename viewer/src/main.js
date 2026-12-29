@@ -1,6 +1,6 @@
 import {
-  WebGLRenderer, Scene, PerspectiveCamera, BufferGeometry, BufferAttribute, ShaderMaterial, Mesh, Texture, Vector3, LinearFilter,
-  ClampToEdgeWrapping, SRGBColorSpace, RingGeometry, MeshBasicMaterial, DoubleSide, BackSide, SphereGeometry, BufferGeometry as Lines, Line, LineBasicMaterial, Color
+  WebGLRenderer, Scene, PerspectiveCamera, BufferGeometry, BufferAttribute, ShaderMaterial, Mesh, Texture, Vector3, LinearFilter, LinearMipmapLinearFilter,
+  ClampToEdgeWrapping, SRGBColorSpace, RingGeometry, MeshBasicMaterial, DoubleSide, BackSide, SphereGeometry, BufferGeometry as Lines, Line, LineBasicMaterial, Color, Vector4
 } from 'three'
 import { words } from './words.js'
 
@@ -30,7 +30,7 @@ function file (name) {
   }))
 }
 
-async function texture (address) {
+async function texture (address, fine) {
   const image = new Image()
   image.src = address
   await image.decode()
@@ -44,8 +44,11 @@ async function texture (address) {
   }
   const result = new Texture(source)
   result.colorSpace = SRGBColorSpace
-  result.minFilter = result.magFilter = LinearFilter
-  result.generateMipmaps = false
+  result.magFilter = LinearFilter
+  // Seen from far away or on a coarse screen a fine picture would glitter without smaller versions.
+  result.minFilter = fine ? LinearMipmapLinearFilter : LinearFilter
+  result.generateMipmaps = !!fine
+  if (fine) result.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
   result.wrapS = result.wrapT = ClampToEdgeWrapping
   result.needsUpdate = true
   return result
@@ -68,6 +71,23 @@ const shader = {
     void main() { vec3 way = normalize(spot);
       vec2 at = vec2(atan(way.x, -way.z) / 6.28318530718 + .5, .5 + asin(clamp(way.y, -1., 1.)) / 3.14159265359);
       gl_FragColor = vec4(texture2D(map, at).rgb * dim, opacity);
+      #include <colorspace_fragment>
+    }`
+}
+
+/** One square of the full-size picture, laid exactly over the same part of the shape. */
+const tileShader = {
+  vertexShader: shader.vertexShader,
+  fragmentShader: `uniform sampler2D map; uniform float opacity; uniform vec4 part; varying vec3 spot;
+    void main() { vec3 way = normalize(spot);
+      vec2 at = vec2(atan(way.x, -way.z) / 6.28318530718 + .5, .5 - asin(clamp(way.y, -1., 1.)) / 3.14159265359);
+      vec2 dx = dFdx(at), dy = dFdy(at);
+      dx.x -= floor(dx.x + .5); dy.x -= floor(dy.x + .5);
+      vec2 local = at - part.xy;
+      local.x -= floor(local.x - part.z * .5 + .5);
+      local /= part.zw; dx /= part.zw; dy /= part.zw;
+      local.y = 1. - local.y; dx.y = -dx.y; dy.y = -dy.y;
+      gl_FragColor = vec4(textureGrad(map, clamp(local, .0003, .9997), dx, dy).rgb, opacity);
       #include <colorspace_fragment>
     }`
 }
@@ -118,6 +138,71 @@ class Point {
     this.big.dispose()
     this.big = this.sharp = null
   }
+
+  /** Loads the squares that are in view, and lets go of those that have not been for longest. */
+  async detail () {
+    if (!this.tiles || !this.mesh || this.fetching || above || walking || current !== this) return
+    const had = this.map.image.width; const base = (this.big ? this.big.image.width : had) / 360
+    if (innerHeight * renderer.getPixelRatio() / zoom < base * 1.05) return
+    this.squares ||= new Map()
+    const wanted = new Map(); const way = new Vector3(); const stamp = performance.now()
+    for (let y = -4; y <= 4; y++) {
+      for (let x = -4; x <= 4; x++) {
+        way.set(x / 4, y / 4, 0.5).unproject(camera).sub(camera.position).normalize()
+        const [u, v] = place(way); const column = Math.floor(u * this.tiles) % this.tiles; const row = Math.min(Math.floor(v * this.tiles / 2), this.tiles / 2 - 1)
+        const name = `${this.id}-${column}-${row}`; const cost = x * x + y * y
+        if (!wanted.has(name) || wanted.get(name).cost > cost) wanted.set(name, { column, row, cost })
+      }
+    }
+    for (const name of wanted.keys()) if (this.squares.has(name)) this.squares.get(name).seen = stamp
+    const next = [...wanted].filter(([name]) => !this.squares.has(name)).sort((a, b) => a[1].cost - b[1].cost)[0]
+    if (!next) return
+    this.fetching = true
+    try {
+      const [name, { column, row }] = next
+      const data = await file(name)
+      delete files[name]
+      const map = await texture(data.photo, true)
+      if (current !== this) { map.dispose(); return }
+      renderer.initTexture(map)
+      this.lay(name, column, row, map)
+      const most = small ? 10 : 24
+      const old = [...this.squares].filter(([other]) => !wanted.has(other)).sort((a, b) => a[1].seen - b[1].seen)
+      while (this.squares.size > most && old.length) this.lift(old.shift()[0])
+    } catch { this.squares.set(next[0], { seen: Infinity }) } finally { this.fetching = false; this.looked = 0; draw() }
+  }
+
+  lay (name, column, row, map) {
+    const across = 256 / this.tiles; const geometry = new BufferGeometry()
+    geometry.setAttribute('position', this.mesh.geometry.getAttribute('position'))
+    const index = []
+    for (let y = row * across; y < (row + 1) * across; y++) {
+      for (let x = column * across; x < (column + 1) * across; x++) {
+        const i = y * 257 + x
+        if (y > 0) index.push(i, i + 1, i + 258)
+        if (y < 127) index.push(i, i + 258, i + 257)
+      }
+    }
+    geometry.setIndex(index)
+    const part = new Vector4(column / this.tiles, row / this.tiles * 2, 1 / this.tiles, 2 / this.tiles)
+    const material = new ShaderMaterial({ ...tileShader, transparent: true, depthWrite: false, side: DoubleSide, uniforms: { map: { value: map }, opacity: { value: 0 }, part: { value: part } } })
+    const mesh = new Mesh(geometry, material)
+    mesh.frustumCulled = false
+    mesh.renderOrder = 1
+    this.mesh.add(mesh)
+    this.squares.set(name, { mesh, map, seen: performance.now() })
+    animate(250, t => { material.uniforms.opacity.value = t })
+  }
+
+  lift (name) {
+    const square = this.squares.get(name)
+    this.squares.delete(name)
+    if (!square.mesh) return
+    this.mesh.remove(square.mesh)
+    square.mesh.geometry.dispose(); square.mesh.material.dispose(); square.map.dispose()
+  }
+
+  bare () { if (this.squares) [...this.squares.keys()].forEach(name => this.lift(name)) }
 
   build () {
     const w = 256; const h = 128
@@ -258,7 +343,8 @@ async function walk (point, look) {
   arrive(from)
 }
 
-function arrive () {
+function arrive (from) {
+  if (from && from !== current) from.bare()
   document.body.classList.remove('above')
   $('here').textContent = current.name || ''
   $('here').hidden = !current.name
@@ -412,7 +498,7 @@ function turn (dx, dy) {
 }
 function scale (factor) {
   if (walking) return
-  if (above) orbit.far = Math.min(Math.max(orbit.far * factor, 4), 200); else zoom = Math.min(Math.max(zoom * factor, 30), 95)
+  if (above) orbit.far = Math.min(Math.max(orbit.far * factor, 4), 200); else zoom = Math.min(Math.max(zoom * factor, current && current.tiles ? 12 : 30), 95)
   aim(); draw()
 }
 function nearestAbove (x, y) {
@@ -542,6 +628,7 @@ addEventListener('resize', resize)
 function frame () {
   requestAnimationFrame(frame)
   if (!drag && !walking && Math.abs(speed.x) + Math.abs(speed.y) > 0.2) { speed.x *= 0.93; speed.y *= 0.93; turn(speed.x, speed.y) }
+  if (current && !above && !walking && performance.now() - (current.looked || 0) > 150) { current.looked = performance.now(); current.detail() }
   if (above && spinning && !walking) { orbit.turn += 0.0025; aim(); draw() }
   if (!dirty) return
   dirty = false
@@ -577,7 +664,7 @@ async function open () {
   await new Promise(resolve => setTimeout(resolve, 2200))
   if (spinning) { spinning = false; walk(first, first.look || 0) }
 }
-window.TOUR_VIEW = { setTags, walkTo: id => walk(byId(id)), state: () => ({ above, point: current && current.id, walking: !!walking, yaw, pitch }), look: (y, p) => { yaw = y; pitch = p; aim(); draw() } }
+window.TOUR_VIEW = { setTags, walkTo: id => walk(byId(id)), state: () => ({ above, point: current && current.id, walking: !!walking, yaw, pitch, zoom, squares: current && current.squares ? [...current.squares.values()].filter(s => s.mesh).length : 0 }), look: (y, p, z) => { yaw = y; pitch = p; if (z) zoom = z; aim(); draw() } }
 open().catch(error => {
   $('loading').textContent = say('lost')
   if (editor) editor.postMessage({ kind: 'failed', text: String(error) })

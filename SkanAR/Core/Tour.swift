@@ -11,6 +11,8 @@ struct Tour: Codable, Identifiable, Equatable {
         var floor: Float
         /// Direction that a visitor sees first, in radians.
         var look: Float?
+        /// Squares across the full-size picture; older tours have none.
+        var tiles: Int?
     }
 
     /// Something to press on: a price, a product, a link.
@@ -98,6 +100,8 @@ struct TourRound {
     private(set) var left: [SIMD3<Float>]
     let total: Int
     private var calm: Double = 0
+    /// Seconds spent aiming at the same dot.
+    private var patience: Double = 0
 
     init(position: SIMD3<Float>, forward: SIMD3<Float>) {
         let flat = SIMD3(forward.x, 0, forward.z), size = Vector.length(flat)
@@ -111,23 +115,33 @@ struct TourRound {
 
     var done: Int { total - left.count }
 
+    /// Pixels by which a photo would be smeared now. Unsteady hands get a little more
+    /// tolerance with every second, so that nobody stands there forever.
+    var allowedBlur: Float { 1.5 + Float(min(max(patience - 1.2, 0) * 1.2, 4)) }
+
+    /// How far things run over the photo while it is being exposed.
+    static func blur(turning: Float, moving: Float, exposure: Float, focal: Float) -> Float {
+        (turning + moving / 1.8) * exposure * focal
+    }
+
     /// The free direction closest to where the phone looks now.
     func next(_ forward: SIMD3<Float>) -> Int? {
         left.indices.max { Vector.dot(left[$0], forward) < Vector.dot(left[$1], forward) }
     }
 
-    /// `turning` in radians and `moving` in metres per second.
-    mutating func advise(position: SIMD3<Float>, forward: SIMD3<Float>, turning: Float, moving: Float, passed: Double) -> Advice {
+    /// `blur` in pixels of the photo that would be taken now.
+    mutating func advise(position: SIMD3<Float>, forward: SIMD3<Float>, blur: Float, passed: Double) -> Advice {
         let away = position - centre
-        guard Vector.length(SIMD3(away.x, 0, away.z)) < 0.6 else { calm = 0; return .comeBack }
-        guard let next = next(forward), acos(min(max(Vector.dot(left[next], forward), -1), 1)) < Self.near else { calm = 0; return .aim }
-        guard turning < 0.12, moving < 0.12 else { calm = 0; return .hold }
+        guard Vector.length(SIMD3(away.x, 0, away.z)) < 0.6 else { (calm, patience) = (0, 0); return .comeBack }
+        guard let next = next(forward), acos(min(max(Vector.dot(left[next], forward), -1), 1)) < Self.near else { (calm, patience) = (0, 0); return .aim }
+        patience += passed
+        guard blur < allowedBlur else { calm = 0; return .hold }
         calm += passed
-        return calm > 0.2 ? .shoot : .hold
+        return calm > 0.12 ? .shoot : .hold
     }
 
     mutating func took(_ forward: SIMD3<Float>) {
-        calm = 0
+        (calm, patience) = (0, 0)
         if let next = next(forward) { left.remove(at: next) }
     }
 }

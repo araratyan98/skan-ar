@@ -219,9 +219,17 @@ struct ScanLibrary {
 
     func tourPicture(_ point: Int, in tour: UUID) -> URL { tourSite(tour).appendingPathComponent("photos/\(point).jpg") }
 
+    /// One square of the full-size picture.
+    func saveTile(_ photo: Data, column: Int, row: Int, of point: Int, in tour: UUID) throws {
+        let folder = tourSite(tour).appendingPathComponent("photos", isDirectory: true), name = "\(point)-\(column)-\(row)"
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try TourFile.script(name, photo: photo, depth: nil).write(to: folder.appendingPathComponent(name + ".js"), options: .atomic)
+    }
+
     func deletePhotos(of point: Int, in tour: UUID) {
-        for name in ["\(point).jpg", "\(point)-s.js", "\(point).js"] {
-            try? files.removeItem(at: tourSite(tour).appendingPathComponent("photos/" + name))
+        let folder = tourSite(tour).appendingPathComponent("photos", isDirectory: true)
+        for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix("\(point)-") || name.hasPrefix("\(point).") {
+            try? files.removeItem(at: folder.appendingPathComponent(name))
         }
     }
 

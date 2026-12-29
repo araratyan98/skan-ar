@@ -133,6 +133,9 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
     /// Grows with every new round, so that a late photo cannot end up in the wrong one.
     private var roundNumber = 0
     private var last: (time: TimeInterval, place: simd_float4x4)?
+    /// How fast the phone turned and moved during the last second.
+    private var speeds: [(time: TimeInterval, turning: Float, moving: Float)] = []
+    private var retries = 0
     private var dots: [ModelEntity] = []
     private var shownNext: Int?
     private let dotAnchor = AnchorEntity(world: .zero)
@@ -167,6 +170,8 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
 
     func stop() {
         isRunning = false
+        // The camera must not stay dark for the next screen.
+        Task { await Self.setExposure(0) }
         arView.session.pause()
         arView.session.delegate = nil
         UIApplication.shared.isIdleTimerDisabled = false
@@ -191,11 +196,18 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
         let forward = -SIMD3(place.columns.2.x, place.columns.2.y, place.columns.2.z)
         guard round != nil else { set(canBegin: true); sayDistance(position); return }
         showDots(position, forward)
-        guard !isBusy, let before, frame.timestamp - before.time < 0.5 else { return }
+        guard let before, frame.timestamp - before.time < 0.5 else { return }
         let passed = max(frame.timestamp - before.time, 0.001)
         let turned = acos(min(max(simd_dot(place.columns.2, before.place.columns.2), -1), 1)) / Float(passed)
         let moved = simd_distance(place.columns.3, before.place.columns.3) / Float(passed)
-        switch round?.advise(position: position, forward: forward, turning: turned, moving: moved, passed: passed) {
+        speeds.append((frame.timestamp, turned, moved))
+        speeds.removeAll { $0.time < frame.timestamp - 1 }
+        guard !isBusy else { return }
+        // The last three pictures together, because a single one jitters.
+        let recent = speeds.suffix(3), count = Float(recent.count)
+        let blur = TourRound.blur(turning: recent.reduce(0) { $0 + $1.turning } / count, moving: recent.reduce(0) { $0 + $1.moving } / count,
+                                  exposure: Float(frame.camera.exposureDuration), focal: Self.focal(frame.camera))
+        switch round?.advise(position: position, forward: forward, blur: blur, passed: passed) {
         case .comeBack: say("Հեռացար կետից։ Հետ արի ու տեղում պտտվիր")
         case .hold: say("Պահիր անշարժ…")
         case .shoot: shoot(frame, forward)
@@ -214,6 +226,11 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
     private func say(_ text: String) { if message != text { message = text } }
     private func set(canBegin value: Bool) { if canBegin != value { canBegin = value } }
 
+    /// Focal length in pixels of the photo as it is stored.
+    private static func focal(_ camera: ARCamera) -> Float {
+        camera.intrinsics.columns.0.x * 4032 / Float(max(camera.imageResolution.width, 1))
+    }
+
     // MARK: One round
 
     func beginRound() {
@@ -222,7 +239,7 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
         let new = TourRound(position: position, forward: -SIMD3(place.columns.2.x, place.columns.2.y, place.columns.2.z))
         round = new
         roundNumber += 1
-        (shots, photos, done, total, isBusy) = ([], [], 0, new.total, false)
+        (shots, photos, done, total, isBusy, retries) = ([], [], 0, new.total, false, 0)
         for _ in 0..<new.total {
             let dot = ModelEntity(mesh: .generateSphere(radius: 0.028), materials: [UnlitMaterial(color: .white)])
             dotAnchor.addChild(dot)
@@ -265,47 +282,94 @@ private final class TourScanner: NSObject, ObservableObject, ARSessionDelegate {
     private func shoot(_ frame: ARFrame, _ forward: SIMD3<Float>) {
         guard let depth = DepthFrame.read(frame) else { return }
         isBusy = true
-        let number = roundNumber, url = work.appendingPathComponent(UUID().uuidString + ".jpg"), writer = writer
-        arView.session.captureHighResolutionFrame { [weak self] photo, error in
-            guard let photo else {
-                Task { @MainActor in self?.missed(number) }
-                return
-            }
-            let camera = photo.camera, picture = photo.capturedImage
-            writer.async {
-                let size = try? TourPictures.write(picture, to: url)
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard let size else { self.missed(number); return }
-                    self.keep(camera, depth, url, size, forward, number)
+        let number = roundNumber, needsDark = Self.isBurnt(frame.capturedImage)
+        Task {
+            var taken: [(shot: PanoramaShot, url: URL)] = []
+            if let first = await photo(depth, isDark: false) {
+                taken.append(first)
+                if needsDark, number == roundNumber {
+                    say("Լույսը շատ է, մի նկար էլ եմ անում։ Մի շարժվիր")
+                    await Self.setExposure(-2.5)
+                    if let second = await photo(depth, isDark: true) { taken.append(second) }
+                    await Self.setExposure(0)
                 }
             }
+            guard number == roundNumber, round != nil, !taken.isEmpty else {
+                taken.forEach { try? FileManager.default.removeItem(at: $0.url) }
+                if number == roundNumber { isBusy = false }
+                return
+            }
+            keep(taken, forward)
         }
     }
 
-    private func missed(_ number: Int) { if number == roundNumber { isBusy = false } }
-
-    private func keep(_ camera: ARCamera, _ depth: DepthFrame, _ url: URL, _ size: (width: Int, height: Int), _ forward: SIMD3<Float>, _ number: Int) {
-        guard number == roundNumber, round != nil else { try? FileManager.default.removeItem(at: url); return }
+    /// One full-size photo on disk; nil when the hand shook or the camera refused.
+    private func photo(_ depth: DepthFrame, isDark: Bool) async -> (shot: PanoramaShot, url: URL)? {
+        let session = arView.session
+        let taken: ARFrame? = await withCheckedContinuation { done in
+            session.captureHighResolutionFrame { frame, _ in done.resume(returning: frame) }
+        }
+        guard let taken else { return nil }
+        let camera = taken.camera, around = speeds.filter { abs($0.time - taken.timestamp) < 0.06 }
+        if !around.isEmpty, !isDark, retries < 3 {
+            let count = Float(around.count)
+            let blur = TourRound.blur(turning: around.reduce(0) { $0 + $1.turning } / count, moving: around.reduce(0) { $0 + $1.moving } / count,
+                                      exposure: Float(camera.exposureDuration), focal: Self.focal(camera))
+            // The hand moved between the order and the photo.
+            if blur > (round?.allowedBlur ?? 2) * 1.6 { retries += 1; return nil }
+        }
+        let url = work.appendingPathComponent(UUID().uuidString + ".jpg"), picture = taken.capturedImage, writer = writer
+        let size: (width: Int, height: Int)? = await withCheckedContinuation { done in
+            writer.async { done.resume(returning: try? TourPictures.write(picture, to: url)) }
+        }
+        guard let size else { return nil }
         func axis(_ column: SIMD4<Float>) -> SIMD3<Float> { SIMD3(column.x, column.y, column.z) }
         let lens = camera.intrinsics, place = camera.transform
         let sx = Float(size.width) / Float(camera.imageResolution.width), sy = Float(size.height) / Float(camera.imageResolution.height)
-        shots.append(PanoramaShot(
+        return (PanoramaShot(
             depth: depth, axisX: axis(place.columns.0), axisY: axis(place.columns.1), axisZ: axis(place.columns.2), position: axis(place.columns.3),
             focalX: lens.columns.0.x * sx, focalY: lens.columns.1.y * sy, centreX: lens.columns.2.x * sx, centreY: lens.columns.2.y * sy,
-            width: size.width, height: size.height))
-        photos.append(url)
+            width: size.width, height: size.height, isDark: isDark), url)
+    }
+
+    /// Lamps and windows that are nothing but white: more than half a percent of the picture.
+    private static func isBurnt(_ buffer: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) > 0, let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return false }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0), height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), bytes = base.assumingMemoryBound(to: UInt8.self)
+        var white = 0, all = 0
+        for row in Swift.stride(from: 0, to: height, by: 8) { for column in Swift.stride(from: 0, to: width, by: 8) {
+            all += 1
+            if bytes[row * stride + column] >= 248 { white += 1 }
+        } }
+        return white * 200 > all
+    }
+
+    /// Exposure in steps of the camera, zero for its own choice. Waits until pictures show it.
+    private static func setExposure(_ bias: Float) async {
+        guard let camera = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
+        do { try camera.lockForConfiguration() } catch { return }
+        camera.setExposureTargetBias(min(max(bias, camera.minExposureTargetBias), camera.maxExposureTargetBias), completionHandler: nil)
+        camera.unlockForConfiguration()
+        try? await Task.sleep(for: .milliseconds(450))
+    }
+
+    private func keep(_ taken: [(shot: PanoramaShot, url: URL)], _ forward: SIMD3<Float>) {
+        shots += taken.map(\.shot)
+        photos += taken.map(\.url)
         round?.took(forward)
         done = round?.done ?? 0
-        isBusy = false
+        (isBusy, retries) = (false, 0)
         if round?.left.isEmpty == true { endRound() }
     }
 
     private func endRound() {
         guard let heading = round?.heading else { return }
         let shots = shots, photos = photos, id = (tour.points.map(\.id).max() ?? 0) + 1
-        let eye = shots.reduce(SIMD3<Float>(repeating: 0)) { $0 + $1.position } / Float(shots.count)
-        tour.points.append(Tour.Point(id: id, eye: [eye.x, eye.y, eye.z], floor: eye.y - 1.4, look: heading))
+        let main = shots.filter { !$0.isDark }, eye = main.reduce(SIMD3<Float>(repeating: 0)) { $0 + $1.position } / Float(max(main.count, 1))
+        tour.points.append(Tour.Point(id: id, eye: [eye.x, eye.y, eye.z], floor: eye.y - 1.4, look: heading, tiles: TourPictures.tilesAcross))
         round = nil
         roundNumber += 1
         (self.shots, self.photos) = ([], [])
@@ -383,7 +447,7 @@ struct TourSheet: View {
                 Text("3D տուր").font(.title2.bold())
                 row("lightbulb", "Լույսերը վառիր, տեղը հավաքիր", "Լույսը նկարելու ընթացքում չփոխվի։ Մարդիկ թող կադրից դուրս լինեն։")
                 row("camera.aperture", "Սրբիր տեսախցիկի ապակին", "Մատնահետքից լամպերի շուրջը մշուշ է լինում։")
-                row("arrow.triangle.2.circlepath", "Տեղում պտտվիր", "Հեռախոսը կանգուն պահիր, օղակը տար նարնջագույն կետերի վրա։ Ինքն է նկարում՝ 27 նկար մի կետից։")
+                row("arrow.triangle.2.circlepath", "Տեղում պտտվիր", "Հեռախոսը կանգուն պահիր, օղակը տար նարնջագույն կետերի վրա ու մի պահ չշարժվես։ Ինքն է նկարում, երբ ձեռքդ հանգիստ է։")
                 row("figure.walk", "Քայլիր 1.5-2.5 մ ու կրկնիր", "Ամեն դռան մեջ էլ մի կետ արա։ Ինչքան խիտ են կետերը, այնքան սահուն է քայլելը։")
                 row("exclamationmark.triangle", "Հայելի և ապակի", "Հայելու ուղիղ դիմաց մի կանգնիր, կերևաս։ Ապակու մոտ կարող են կարեր երևալ։")
                 Button(action: onStart) {
