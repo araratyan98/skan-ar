@@ -233,6 +233,75 @@ struct ScanLibrary {
         }
     }
 
+    // MARK: Free walks: root/Walks/<id>/walk.json, data/ with the pictures, site/ with the website
+
+    private var walksFolder: URL { root.appendingPathComponent("Walks", isDirectory: true) }
+    func walkFolder(_ id: UUID) -> URL { walksFolder.appendingPathComponent(id.uuidString, isDirectory: true) }
+    func walkData(_ id: UUID) -> URL { walkFolder(id).appendingPathComponent("data", isDirectory: true) }
+    func walkPart(_ part: Int, of id: UUID) -> URL { walkData(id).appendingPathComponent("part-\(part)", isDirectory: true) }
+    func walkSite(_ id: UUID) -> URL { walkFolder(id).appendingPathComponent("site", isDirectory: true) }
+    func walkPicture(_ id: UUID) -> URL { walkFolder(id).appendingPathComponent("picture.jpg") }
+
+    func save(_ walk: Walk) throws {
+        try files.createDirectory(at: walkSite(walk.id), withIntermediateDirectories: true)
+        try JSONEncoder().encode(walk).write(to: walkFolder(walk.id).appendingPathComponent("walk.json"), options: .atomic)
+        try walk.script().write(to: walkSite(walk.id).appendingPathComponent("scene.js"), options: .atomic)
+    }
+
+    func deleteWalk(_ id: UUID) throws { try files.removeItem(at: walkFolder(id)) }
+
+    func walks() -> [Walk] {
+        ids(in: walksFolder)
+            .compactMap { try? JSONDecoder().decode(Walk.self, from: Data(contentsOf: walkFolder($0).appendingPathComponent("walk.json"))) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Turns pictures and points in `data/` into one task for the trainer per part of the home.
+    func prepareWalk(_ id: UUID, name: String, frames: [WalkFrame], mostSeeds: Int = 260_000) throws -> Walk {
+        guard let first = frames.first else { throw CocoaError(.fileReadCorruptFile) }
+        var seeds = SeedCloud()
+        for frame in frames {
+            guard let data = try? Data(contentsOf: walkData(id).appendingPathComponent(frame.file + ".points")) else { continue }
+            seeds.add(WalkPoints(data: data), from: frame)
+        }
+        guard seeds.count > 500 else { throw CocoaError(.fileReadCorruptFile) }
+        let path = frames.map(\.position), areas = WalkArea.parts(of: path)
+        var parts: [Walk.Part] = []
+        for (index, area) in areas.enumerated() {
+            // A little beyond its border, so that neighbours fit without a seam.
+            let inside = frames.filter { area.contains($0.position, margin: 1.5) }, folder = walkPart(index, of: id)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try WalkDataset.transforms(inside, folder: "../").write(to: folder.appendingPathComponent("transforms.json"), options: .atomic)
+            try WalkDataset.ply(seeds.points(in: area, margin: 5, most: mostSeeds)).write(to: folder.appendingPathComponent("points3D.ply"), options: .atomic)
+            parts.append(Walk.Part(area: area, pictures: inside.count))
+        }
+        let walk = Walk(id: id, name: name, pictures: frames.count, width: first.width, height: first.height, path: path.map { [$0.x, $0.y, $0.z] },
+                        heading: atan2(first.forward.x, -first.forward.z), parts: parts)
+        try save(walk)
+        return walk
+    }
+
+    /// Stores what the trainer made of one part, without what belongs to its neighbours.
+    func finishPart(_ index: Int, of walk: Walk, ply: URL, deflate: (Data) throws -> Data) throws -> Walk {
+        var cloud = try SplatCloud(ply: Data(contentsOf: ply, options: .mappedIfSafe))
+        cloud.keep(walk.parts[index].area, near: walk.path.map { SIMD3($0[0], $0[1], $0[2]) })
+        guard !cloud.splats.isEmpty else { throw SplatCloud.Failure.unreadable }
+        let folder = walkSite(walk.id).appendingPathComponent("splats", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        var script = Data("WALK_FILE('\(index)','".utf8)
+        script.append(try cloud.spz(deflate: deflate).base64EncodedData())
+        script.append(Data("')".utf8))
+        try script.write(to: folder.appendingPathComponent("\(index).js"), options: .atomic)
+        var walk = walk
+        walk.parts[index].splats = cloud.splats.count
+        try save(walk)
+        return walk
+    }
+
+    /// The pictures are needed only to make the walk again.
+    func deleteWalkPictures(_ id: UUID) throws { try files.removeItem(at: walkData(id)) }
+    func hasWalkPictures(_ id: UUID) -> Bool { files.fileExists(atPath: walkPart(0, of: id).path) }
+
     private func ids(in directory: URL) -> [UUID] {
         ((try? files.contentsOfDirectory(atPath: directory.path)) ?? []).compactMap(UUID.init(uuidString:))
     }

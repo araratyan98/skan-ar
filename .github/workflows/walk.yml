@@ -1,0 +1,29 @@
+name: Learn an invented shop
+# Trains splats on a Mac with a real graphics chip. Only when a commit asks for it.
+on: push
+permissions:
+  contents: read
+jobs:
+  learn:
+    if: contains(github.event.head_commit.message, '[learn]')
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the trainer
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          system_profiler SPDisplaysDataType | grep -E 'Chipset|Metal' || true
+          scripts/msplat.sh macos
+      - name: Learn and compare
+        run: |
+          cp SkanAR/Core/{Walk,SpaceCloud,Panorama}.swift SkanAR/Walk/SplatTrainer.swift Tests/Tour/{TourSimulation,WalkSimulation}.swift Tests/Walk/Sources/WalkTest/
+          cd Tests/Walk
+          swift build -c release 2>&1 | grep -E 'error|warning: unre|Compiling|Build' | tail -30
+          .build/release/WalkTest "$RUNNER_TEMP/out" 3000
+          rm -rf "$RUNNER_TEMP/out/data"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: learned
+          path: ${{ runner.temp }}/out

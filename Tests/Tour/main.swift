@@ -89,5 +89,110 @@ lib.deletePhotos(of: 1, in: tour.id)
 check((try? FileManager.default.contentsOfDirectory(atPath: lib.tourSite(tour.id).appendingPathComponent("photos").path))?.sorted() == ["11-s.js", "11.jpg", "11.js"], "a deleted point leaves no pictures, and point 11 stays")
 try lib.deleteTour(tour.id)
 check(lib.tours().isEmpty, "a tour can be deleted")
+// MARK: Free walks
+var walkPicker = WalkPicker()
+let north = SIMD3<Float>(0, 0, -1)
+check(walkPicker.offer(position: .zero, forward: north, blur: 5) == .wait && walkPicker.offer(position: .zero, forward: north, blur: 1) == .take, "the first picture has to be sharp")
+check(walkPicker.offer(position: SIMD3(0.05, 0, 0), forward: north, blur: 0.1) == .wait, "nothing new, no picture")
+check(walkPicker.offer(position: SIMD3(0.27, 0, 0), forward: north, blur: 3) == .wait && walkPicker.offer(position: SIMD3(0.27, 0, 0), forward: north, blur: 1.5) == .take, "waits for a sharp one")
+check(walkPicker.offer(position: SIMD3(1.2, 0, 0), forward: north, blur: 30) == .tooFast, "tells who walks too fast")
+
+var walked = WalkSimulation(shop: Shop())
+let walkShots = walked.walk()
+var coverage = WalkCoverage()
+for shot in walkShots { coverage.add(position: shot.told.position, forward: shot.told.forward) }
+check((250...700).contains(walkShots.count), "a walk of four rounds gives \(walkShots.count) pictures")
+check(coverage.share > 0.9, "after four rounds nearly everything was looked at: \(coverage.share)")
+var narrow = WalkCoverage()
+for step in 0..<20 { narrow.add(position: SIMD3(Float(step) * 0.2, 1.4, 0), forward: SIMD3(1, 0, 0)) }
+check(narrow.missing(at: SIMD3(2, 1.4, 0), heading: SIMD3(1, 0, 0)) == [.left, .right, .behind, .up, .down], "names the sides not looked at")
+check(narrow.missing(at: SIMD3(2, 1.4, 0), heading: SIMD3(0, 0, -1)).contains(.right) == false, "sides turn with the person")
+
+let walkID = UUID(), walkFolder = lib.walkData(walkID)
+try FileManager.default.createDirectory(at: walkFolder, withIntermediateDirectories: true)
+var largest: Float = 0
+for shot in walkShots {
+    let points = WalkPoints(shot.depth, step: 6) { u, _ in SIMD3(u, 0.5, 0.25) }, again = WalkPoints(data: points.data)
+    largest = max(largest, zip(points.places, again.places).map { Vector.length($0 - $1) }.max() ?? 1)
+    try points.data.write(to: walkFolder.appendingPathComponent(shot.told.file + ".points"))
+}
+check(largest < 0.001, "points survive storing within a millimetre")
+var walkDone = try lib.prepareWalk(walkID, name: "Տուն \"1\"", frames: walkShots.map(\.told))
+check(walkDone.parts.count >= 2 && walkDone.parts.allSatisfy { $0.pictures > 40 } && !walkDone.isReady, "a large place is worked on in \(walkDone.parts.count) parts of \(walkDone.parts.map(\.pictures)) pictures")
+let everywhere = (0..<400).map { SIMD3<Float>(Float($0 % 20) - 5, 1, Float($0 / 20) - 5) }
+check(everywhere.allSatisfy { place in walkDone.parts.filter { $0.area.contains(place) }.count == 1 }, "parts neither overlap nor leave gaps")
+let seedText = try Data(contentsOf: lib.walkPart(0, of: walkID).appendingPathComponent("points3D.ply"))
+let seedLine = String(decoding: seedText.prefix(200), as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("element vertex") }!
+let seedCount = Int(seedLine.split(separator: " ")[2])!
+let seedStart = seedText.range(of: Data("end_header\n".utf8))!.upperBound
+check(seedCount > 5000 && seedText.count - seedStart == seedCount * 15, "\(seedCount) seeds in the file")
+// Every seed must lie on a surface of the shop.
+var offWall = 0
+for index in stride(from: 0, to: seedCount, by: 37) {
+    let at = seedText.startIndex + seedStart + index * 15
+    var place = SIMD3<Float>(repeating: 0)
+    for axis in 0..<3 {
+        var bits: UInt32 = 0
+        for part in 0..<4 { bits |= UInt32(seedText[at + axis * 4 + part]) << UInt32(part * 8) }
+        place[axis] = Float(bitPattern: bits)
+    }
+    let toLow: Float = place.min(), toHigh: Float = (Shop().high - place).min()
+    let shopGap: Float = min(toLow, toHigh)
+    var boxGap = Float.infinity
+    for solid in Shop().solids {
+        let middle = (solid.low + solid.high) / 2, half = (solid.high - solid.low) / 2, out = place - middle
+        let gaps = SIMD3<Float>(abs(out.x), abs(out.y), abs(out.z)) - half
+        boxGap = min(boxGap, abs(gaps.max()))
+    }
+    if min(abs(shopGap), boxGap) > 0.06 { offWall += 1 }
+}
+check(offWall * 37 < seedCount / 50, "seeds lie on the walls and goods: \(offWall) of \(seedCount / 37) do not")
+struct Task: Decodable { struct Frame: Decodable { var file_path: String, transform_matrix: [[Float]], cx: Float, w: Int }; var frames: [Frame] }
+let walkTask = try JSONDecoder().decode(Task.self, from: Data(contentsOf: lib.walkPart(0, of: walkID).appendingPathComponent("transforms.json")))
+check(walkTask.frames.count == walkDone.parts[0].pictures && walkTask.frames[0].file_path.hasPrefix("../") && walkTask.frames[0].cx == 720 && walkTask.frames[0].transform_matrix[3] == [0, 0, 0, 1], "the trainer's task lists the pictures")
+
+/// A result file as the trainer writes it.
+func trained(_ places: [SIMD3<Float>], terms: Int) -> Data {
+    var names: [String] = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2"]
+    for term in 0..<terms * 3 { names.append("f_rest_\(term)") }
+    names.append(contentsOf: ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"])
+    var header = "ply\nformat binary_little_endian 1.0\ncomment msplat v1\nelement vertex \(places.count)\n"
+    for name in names { header += "property float \(name)\n" }
+    var data = Data((header + "end_header\n").utf8)
+    for (index, place) in places.enumerated() {
+        var row: [Float] = [place.x, place.y, place.z, 0, 0, 0, 1, 0, -1]
+        for term in 0..<terms * 3 { row.append(Float(term) / 100) }
+        row.append(index % 10 == 9 ? -6 : 3)
+        row.append(contentsOf: [-4, -4.5, -5, 0.5, 0.5, -0.5, 0.5] as [Float])
+        for value in row { withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+    }
+    return data
+}
+func stored(_ data: Data) -> Data {
+    var out = Data(), at = 0
+    while at < data.count {
+        let count = min(65_535, data.count - at)
+        out.append(at + count == data.count ? 1 : 0)
+        for value in [UInt16(count), ~UInt16(count)] { out.append(UInt8(value & 255)); out.append(UInt8(value >> 8)) }
+        out.append(data[(data.startIndex + at)..<(data.startIndex + at + count)])
+        at += count
+    }
+    return out
+}
+let readBack = try SplatCloud(ply: trained(everywhere, terms: 3))
+check(readBack.splats.count == 400 && readBack.splats[7].place == everywhere[7] && readBack.splats[0].turn == SIMD4(0.5, -0.5, 0.5, 0.5) && readBack.splats[0].shine == [0, 0.03, 0.06, 0.01, 0.04, 0.07, 0.02, 0.05, 0.08], "a trained file is read")
+check((try? SplatCloud(ply: Data("ply\nnonsense".utf8))) == nil && (try? SplatCloud(ply: trained(everywhere, terms: 0).dropLast(50))) == nil, "a broken file is refused")
+check(SplatCloud.checksum(Data("123456789".utf8)) == 0xcbf4_3926, "checksum")
+let trainedFile = root.appendingPathComponent("trained.ply")
+try trained(everywhere, terms: 3).write(to: trainedFile)
+for index in walkDone.parts.indices { walkDone = try lib.finishPart(index, of: walkDone, ply: trainedFile, deflate: stored) }
+check(walkDone.isReady && walkDone.splats == 360 && lib.walks().first == walkDone, "all parts together hold every visible splat once: \(walkDone.splats)")
+let sceneText = String(decoding: try Data(contentsOf: lib.walkSite(walkID).appendingPathComponent("scene.js")), as: UTF8.self)
+check(sceneText.hasPrefix("window.WALK={") && sceneText.components(separatedBy: "\"name\"").count - 1 == walkDone.parts.count, "the website learns the parts")
+check(lib.hasWalkPictures(walkID), "pictures are still there")
+try lib.deleteWalkPictures(walkID)
+check(!lib.hasWalkPictures(walkID) && lib.walks().count == 1, "pictures can go, the walk stays")
+try lib.deleteWalk(walkID)
+check(lib.walks().isEmpty, "a walk can be deleted")
 try? FileManager.default.removeItem(at: root)
 exit(failures == 0 ? 0 : 1)

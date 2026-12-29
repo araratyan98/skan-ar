@@ -2,7 +2,16 @@
   "name": "skan-ar-tour-viewer",
   "private": true,
   "license": "UNLICENSED",
-  "scripts": { "build": "esbuild src/main.js --bundle --minify --format=iife --target=safari15,chrome95 --legal-comments=eof --outfile=../SkanAR/TourSite/viewer.js" },
-  "dependencies": { "three": "0.188.0" },
-  "devDependencies": { "esbuild": "^0.25.0" }
+  "scripts": {
+    "build": "npm run tour && npm run walk",
+    "tour": "esbuild src/main.js --bundle --minify --format=iife --target=safari15,chrome95 --legal-comments=eof --outfile=../SkanAR/TourSite/viewer.js",
+    "walk": "esbuild src/walk.js --bundle --minify --format=iife --target=safari17,chrome110 --legal-comments=eof --outfile=../SkanAR/WalkSite/walk.js"
+  },
+  "dependencies": {
+    "three": "0.188.0",
+    "@sparkjsdev/spark": "2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
 }

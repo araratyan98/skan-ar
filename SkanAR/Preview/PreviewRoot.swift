@@ -22,6 +22,9 @@ struct PreviewRoot: View {
             case "check": CheckSheet(plan: Self.surveyed) { _, _ in }
             case "surveyed": NavigationStack { PlanScreen(plan: Self.surveyed) }
             case "tourstart": TourSheet {}
+            case "virtual": VirtualSheet { _ in }
+            case "walk": NavigationStack { WalkScreen(walk: Self.walk(in: store)) }
+            case "walkplan": NavigationStack { WalkScreen(walk: Self.walk(in: store, isReady: false)) }
             case "tour": NavigationStack { TourScreen(tour: Self.tour(in: store)) }
             case "toursettings": NavigationStack { TourScreen(tour: Self.tour(in: store), showsSettings: true) }
             case "dump": Text("PDF").onAppear(perform: Self.dump)
@@ -41,6 +44,46 @@ struct PreviewRoot: View {
             if store.plans.isEmpty { store.save(Self.square) }
             if store.items.isEmpty { try? addSample() }
         }
+    }
+
+    /// A room of coloured spots, stored the way the trainer's result is.
+    static func walk(in store: ScanStore, isReady: Bool = true) -> Walk {
+        let id = UUID(), folder = store.library.walkData(id)
+        var frames: [WalkFrame] = [], points = WalkPoints(), cloud = SplatCloud()
+        for x in 0..<70 { for z in 0..<50 { for (height, tint) in [(Float(0), SIMD3<Float>(0.6, 0.42, 0.28)), (2.7, SIMD3<Float>(0.93, 0.93, 0.92))] {
+            let place = SIMD3(Float(x) / 10, height, Float(z) / 10), colour = tint * ((x / 5 + z / 5) % 2 == 0 ? 0.85 : 1)
+            points.places.append(place)
+            points.colours.append(colour)
+            cloud.splats.append(.init(place: place, size: SIMD3(-2.9, -5, -2.9), turn: SIMD4(0, 0, 0, 1), opacity: 4, colour: (colour - 0.5) / 0.282, shine: []))
+        } } }
+        for step in 0..<80 {
+            let ahead = PanoramaGuide.direction((turn: 90, rise: 0)), right = SIMD3<Float>(0, 0, 1)
+            frames.append(WalkFrame(file: String(format: "%04d.jpg", step), axisX: SIMD3(0, -1, 0), axisY: right, axisZ: -ahead, position: SIMD3(1 + Float(step) * 0.06, 1.4, 2.5),
+                                    focalX: 1450, focalY: 1450, centreX: 960, centreY: 720, width: 1920, height: 1440))
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // Every point twice: single ones count as noise.
+            for frame in frames.prefix(1) {
+                var own = points
+                own.places = points.places.map { place in
+                    let way = place - frame.position
+                    return SIMD3(Vector.dot(way, frame.axisX), Vector.dot(way, frame.axisY), Vector.dot(way, frame.axisZ))
+                }
+                own.places += own.places
+                own.colours += own.colours
+                try own.data.write(to: folder.appendingPathComponent(frame.file + ".points"))
+            }
+            var walk = try store.library.prepareWalk(id, name: "Իմ տունը", frames: frames)
+            guard isReady else { return walk }
+            let splats = store.library.walkSite(id).appendingPathComponent("splats", isDirectory: true)
+            try FileManager.default.createDirectory(at: splats, withIntermediateDirectories: true)
+            let file = try cloud.spz { try ($0 as NSData).compressed(using: .zlib) as Data }
+            try Data("WALK_FILE('0','".utf8 + file.base64EncodedData() + "')".utf8).write(to: splats.appendingPathComponent("0.js"))
+            walk.parts[0].splats = cloud.splats.count
+            try store.library.save(walk)
+            return walk
+        } catch { fatalError("\(error)") }
     }
 
     /// Two spots in a painted room.

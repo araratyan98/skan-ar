@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>3D</title>
+<style>
+:root { --accent: #f5c518; --on-accent: #111; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0c0d10; color: #fff; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#view:active { cursor: grabbing; }
+button, a { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; text-decoration: none; }
+button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.glass { background: rgba(18, 19, 23, .72); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border: 1px solid rgba(255, 255, 255, .1); }
+header { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; gap: 8px; align-items: flex-start; pointer-events: none; }
+header > * { pointer-events: auto; }
+#title { border-radius: 16px; padding: 10px 16px; font-weight: 700; max-width: calc(100% - 70px); overflow-wrap: anywhere; }
+#language { margin-left: auto; border-radius: 16px; min-width: 48px; min-height: 44px; font-weight: 700; }
+footer { position: fixed; bottom: calc(12px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px); }
+#action { background: var(--accent); color: var(--on-accent); border-radius: 99px; padding: 13px 28px; font-weight: 800; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+nav { display: flex; border-radius: 22px; padding: 5px; }
+nav button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 74px; min-height: 52px; padding: 7px 8px; border-radius: 17px; font-size: 12px; }
+nav button:hover, nav button.on { background: rgba(255, 255, 255, .13); }
+nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#loading { position: fixed; inset: 0; display: grid; place-content: center; background: #0c0d10; }
+#loading i { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .15); border-top-color: var(--accent); animation: turn 1s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+#loading.corner { inset: auto auto calc(108px + env(safe-area-inset-bottom)) 50%; transform: translateX(-50%); background: none; }
+#share { font-weight: 700; text-align: center; margin-top: 10px; }
+#tour.on { color: var(--accent); }
+#stick { position: fixed; left: 18px; bottom: calc(96px + env(safe-area-inset-bottom)); width: 112px; height: 112px; border-radius: 50%; touch-action: none; display: grid; place-content: center; }
+#knob { width: 48px; height: 48px; border-radius: 50%; background: rgba(255, 255, 255, .85); }
+@media (pointer: fine) { #stick { display: none; } }
+#hint { position: fixed; left: 50%; top: calc(72px + env(safe-area-inset-top)); transform: translateX(-50%); border-radius: 99px; padding: 8px 18px; font-size: 13px; width: max-content; max-width: 92vw; text-align: center; animation: gone 1s 7s forwards; pointer-events: none; }
+@keyframes gone { to { opacity: 0; } }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D"></canvas>
+<header><div id="title" class="glass"></div><button id="language" class="glass" aria-label="Language"></button></header>
+<div id="hint" class="glass" data-say="walkHint"></div>
+<div id="stick" class="glass" aria-hidden="true"><div id="knob"></div></div>
+<footer>
+  <a id="action" class="button" target="_blank" rel="noopener" hidden></a>
+  <nav class="glass">
+    <button id="tour"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.6"/><path d="M9 21l3-6-2-3 1-4 4 2 3 1M12 15l3 2v4M11 8L7 10v3"/></svg><span data-say="tour"></span></button>
+    <button id="full"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span data-say="full"></span></button>
+  </nav>
+</footer>
+<div id="loading"><i></i><div id="share"></div></div>
+<script>
+// Without this a page that cannot start would only spin.
+addEventListener('error', event => {
+  if (!event.message) return
+  const box = document.getElementById('loading')
+  box.textContent = event.message
+  const app = window.webkit && webkit.messageHandlers && webkit.messageHandlers.skan
+  if (app) app.postMessage({ kind: 'failed', text: event.message + ' ' + event.lineno })
+})
+</script>
+<script src="scene.js"></script>
+<script src="walk.js"></script>
+</body>
+</html>

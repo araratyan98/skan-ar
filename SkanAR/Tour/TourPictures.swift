@@ -35,6 +35,7 @@ enum TourPictures {
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
     /// As fine as the wide lens draws: about sixty pixels for a degree, like a good eye.
+    @discardableResult
     static func write(_ buffer: CVPixelBuffer, to url: URL, width: CGFloat = 4032) throws -> (width: Int, height: Int) {
         let full = CIImage(cvPixelBuffer: buffer), scale = min(width / full.extent.width, 1)
         let image = full.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
@@ -46,6 +47,14 @@ enum TourPictures {
 
     static let width = 16384
     static let tilesAcross = 8
+
+    /// A small upright picture for the list.
+    static func thumbnail(_ source: URL, to target: URL) throws {
+        guard let image = CIImage(contentsOf: source) else { throw CocoaError(.fileReadCorruptFile) }
+        let scale = 700 / max(image.extent.width, image.extent.height)
+        let small = image.oriented(.right).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        try context.writeJPEGRepresentation(of: small, to: target, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    }
 
     /// Sews one round and leaves it in the tour's website.
     static func finish(_ shots: [PanoramaShot], photos: [URL], point: Int, tour: UUID, library: ScanLibrary, progress: @escaping (Double) -> Void) throws -> Panorama {

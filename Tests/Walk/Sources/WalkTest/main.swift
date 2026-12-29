@@ -1,0 +1,84 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Msplat
+
+setvbuf(stdout, nil, _IONBF, 0)
+let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let steps = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2])! : 2000
+try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+func jpeg(_ picture: PixelImage, _ url: URL, quality: Double = 0.92) {
+    let provider = CGDataProvider(data: Data(picture.bytes) as CFData)!
+    let image = CGImage(width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: picture.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    let target = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+    CGImageDestinationFinalize(target)
+}
+
+var start = Date()
+var walk = WalkSimulation(shop: Shop())
+let shots = walk.walk()
+let data = out.appendingPathComponent("data", isDirectory: true)
+try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+var seeds = SeedCloud()
+for shot in shots {
+    let picture = walk.picture(shot.real, light: shot.light)
+    jpeg(picture, data.appendingPathComponent(shot.told.file))
+    seeds.add(shot.depth) { u, v in
+        let at = (min(Int(v * Float(picture.height)), picture.height - 1) * picture.width + min(Int(u * Float(picture.width)), picture.width - 1)) * 4
+        return SIMD3(Float(picture.bytes[at]), Float(picture.bytes[at + 1]), Float(picture.bytes[at + 2])) / 255
+    }
+}
+var plan = SplatTrainer.Plan()
+plan.steps = steps
+let points = seeds.points(most: plan.splats * 6 / 10)
+try WalkDataset.transforms(shots.map(\.told)).write(to: data.appendingPathComponent("transforms.json"))
+try WalkDataset.ply(points).write(to: data.appendingPathComponent("points3D.ply"))
+print("\(shots.count) pictures, \(points.count) seeds of \(seeds.size) m, made in \(Date().timeIntervalSince(start)) s")
+
+start = Date()
+let ply = out.appendingPathComponent("trained.ply")
+// Places and directions nobody photographed, all on the way that was walked.
+var views: [WalkFrame] = []
+for index in 0..<16 {
+    let spot = WalkSimulation.place((Float(index) + 0.5) / 16)
+    views.append(walk.camera(SIMD3(spot.x + 0.05, 1.5, spot.y - 0.05), turn: Float(index) * 137.5, rise: Float(index % 3) * 14 - 14))
+}
+let session = try await MsplatSession(datasetURL: data, options: SplatTrainer.options(width: walk.width, height: walk.height, plan: plan),
+                                      config: SplatTrainer.config(plan, pictures: shots.count), maximumGaussianCount: plan.splats)
+func judge(_ step: Int) async throws {
+    var sum = 0.0, worst = 99.0
+    for (index, view) in views.enumerated() {
+        var pose: [Float] = []
+        for row in 0..<3 { pose += [view.axisX[row], view.axisY[row], view.axisZ[row], view.position[row]] }
+        let got = try await session.renderRGBA(pose: CameraPose(elements: pose + [0, 0, 0, 1])), real = walk.picture(view)
+        // The trainer may have made its pictures smaller; compare at its size.
+        let scale = Float(real.width) / Float(got.width)
+        var error = 0.0, pair = PixelImage(width: got.width, height: got.height * 2, bytes: [UInt8](repeating: 255, count: got.width * got.height * 8))
+        for y in 0..<got.height { for x in 0..<got.width {
+            let from = (min(Int((Float(y) + 0.5) * scale), real.height - 1) * real.width + min(Int((Float(x) + 0.5) * scale), real.width - 1)) * 4, at = (y * got.width + x) * 4
+            for part in 0..<3 {
+                let one = got.data[at + part], two = real.bytes[from + part], gap = (Double(one) - Double(two)) / 255
+                error += gap * gap
+                pair.bytes[at + part] = one
+                pair.bytes[got.width * got.height * 4 + at + part] = two
+            }
+        } }
+        let quality = -10 * log10(error / Double(got.width * got.height * 3))
+        sum += quality
+        worst = min(worst, quality)
+        if step == steps, index % 3 == 0 { jpeg(pair, out.appendingPathComponent("view\(index).jpg"), quality: 0.8) }
+    }
+    print("step \(step): \(String(format: "%.2f", sum / Double(views.count))) dB, worst \(String(format: "%.2f", worst)), \(try await session.splatCount) splats, \(String(format: "%.0f", Date().timeIntervalSince(start))) s")
+}
+for step in 1...steps {
+    try await session.step()
+    if step % max(steps / 5, 1) == 0 { try await judge(step) }
+}
+try await session.exportPLY(to: ply)
+try await session.close()
+try JSONEncoder().encode(shots.map(\.told)).write(to: out.appendingPathComponent("frames.json"))
+let cloud = try SplatCloud(ply: Data(contentsOf: ply))
+print("read back \(cloud.splats.count) splats")

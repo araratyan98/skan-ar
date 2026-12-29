@@ -118,24 +118,42 @@ struct TourScreen: View {
     }
 }
 
-enum TourSite {
-    /// The page and its script come with the app, so that older tours get improvements too.
-    static func refresh(_ folder: URL) throws {
-        guard let source = Bundle.main.url(forResource: "TourSite", withExtension: nil) else { throw CocoaError(.fileNoSuchFile) }
+/// Websites that the app makes: a page and its script beside the data.
+enum SiteFiles {
+    /// Page and script come with the app, so that older work gets improvements too.
+    static func refresh(_ folder: URL, from resource: String, pages: [String]) throws {
+        guard let source = Bundle.main.url(forResource: resource, withExtension: nil) else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for name in ["index.html", "viewer.js"] {
+        for name in pages {
             try Data(contentsOf: source.appendingPathComponent(name)).write(to: folder.appendingPathComponent(name), options: .atomic)
         }
     }
 
-    static func pack(_ site: URL, name: String) throws -> URL {
-        try refresh(site)
+    static func pack(_ site: URL, from resource: String, pages: [String], name: String) throws -> URL {
+        try refresh(site, from: resource, pages: pages)
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>.,")).joined(separator: "-")
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent(safe.isEmpty ? "tour" : safe).appendingPathExtension("zip")
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(safe.isEmpty ? "site" : safe).appendingPathExtension("zip")
         try? FileManager.default.removeItem(at: target)
         return try ObjectFiles.zip(site, to: target)
     }
 }
+
+enum TourSite {
+    private static let pages = ["index.html", "viewer.js"]
+    static func refresh(_ folder: URL) throws { try SiteFiles.refresh(folder, from: "TourSite", pages: pages) }
+    static func pack(_ site: URL, name: String) throws -> URL { try SiteFiles.pack(site, from: "TourSite", pages: pages, name: name) }
+}
+
+#if targetEnvironment(simulator)
+/// The cloud build reads what pages reported.
+enum PageLog {
+    static func note(_ text: String) {
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("tour.log")
+        let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        try? (old + "\(Date()) \(text)\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+}
+#endif
 
 private struct TourPage: UIViewRepresentable {
     enum Event { case arrived(Int), spot([Float]), removeTag(UUID) }
@@ -199,12 +217,7 @@ private struct TourPage: UIViewRepresentable {
         }
 
         #if targetEnvironment(simulator)
-        /// The cloud build reads what the page reported.
-        static func note(_ text: String) {
-            let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("tour.log")
-            let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            try? (old + "\(Date()) \(text)\n").write(to: file, atomically: true, encoding: .utf8)
-        }
+        private static func note(_ text: String) { PageLog.note(text) }
 
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
             Self.note("page loaded")

@@ -6,8 +6,11 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.8.0"
+    MARKETING_VERSION: "0.9.0"
     CURRENT_PROJECT_VERSION: "1"
+packages:
+  Msplat:
+    path: Vendor/msplat/swift  # fetched and built by scripts/msplat.sh
 targets:
   SkanAR:
     type: application
@@ -15,10 +18,15 @@ targets:
     scheme: {}
     sources:
       - path: SkanAR
-        excludes: [TourSite]
+        excludes: [TourSite, WalkSite]
       - path: SkanAR/TourSite
         type: folder
         buildPhase: resources
+      - path: SkanAR/WalkSite
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: Msplat
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: am.skanar.app

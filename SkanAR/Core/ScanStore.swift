@@ -7,6 +7,7 @@ final class ScanStore: ObservableObject {
     @Published private(set) var plans: [FloorPlan] = []
     @Published private(set) var spaces: [SpaceModel] = []
     @Published private(set) var tours: [Tour] = []
+    @Published private(set) var walks: [Walk] = []
     @Published private(set) var pending: [PendingScan] = []
     @Published var errorText: String?
 
@@ -46,6 +47,7 @@ final class ScanStore: ObservableObject {
         plans = library.plans()
         spaces = library.spaces()
         tours = library.tours()
+        walks = library.walks()
         pending = library.pending()
     }
 
@@ -71,6 +73,18 @@ final class ScanStore: ObservableObject {
 
     func delete(_ space: SpaceModel) {
         perform { try library.deleteSpace(space.id) }
+    }
+
+    func save(_ walk: Walk) {
+        perform { try library.save(walk) }
+    }
+
+    func delete(_ walk: Walk) {
+        perform { try library.deleteWalk(walk.id) }
+    }
+
+    func deletePictures(of walk: Walk) {
+        perform { try library.deleteWalkPictures(walk.id) }
     }
 
     func save(_ tour: Tour) {

@@ -11,6 +11,7 @@ struct HomeScreen: View {
         case outline
         case ruler
         case tour
+        case walk
 
         var id: String {
             switch self {
@@ -22,6 +23,7 @@ struct HomeScreen: View {
             case .outline: "outline"
             case .ruler: "ruler"
             case .tour: "tour"
+            case .walk: "walk"
             }
         }
     }
@@ -31,6 +33,7 @@ struct HomeScreen: View {
         case plan(UUID)
         case space(UUID)
         case tour(UUID)
+        case walk(UUID)
     }
 
     @EnvironmentObject private var store: ScanStore
@@ -51,6 +54,7 @@ struct HomeScreen: View {
                 VStack(alignment: .leading, spacing: 14) {
                     menu
                     ForEach(store.pending) { scan in pendingRow(scan) }
+                    if !store.walks.isEmpty { section("Քայլելու սիմուլյատորներ") { walks } }
                     if !store.tours.isEmpty { section("3D տուրեր") { tours } }
                     if !store.plans.isEmpty || !store.spaces.isEmpty { section("Հատակագծեր") { plans } }
                     if !store.items.isEmpty { section("3D առարկաներ") { scans } }
@@ -84,9 +88,9 @@ struct HomeScreen: View {
             }
         }
         .sheet(isPresented: $preparingTour) {
-            TourSheet {
+            VirtualSheet { walking in
                 preparingTour = false
-                open(.tour)
+                open(walking ? .walk : .tour)
             }
         }
         .sheet(isPresented: $calibrating) { CalibrationSheet() }
@@ -124,7 +128,7 @@ struct HomeScreen: View {
                      icon: "scope", colours: [Color(red: 0.1, green: 0.42, blue: 0.34), Color(red: 0.05, green: 0.26, blue: 0.24)],
                      isLarge: true) { choosingHand = true }
                 .disabled(!SpaceScanScreen.isSupported)
-            MenuCard(title: "3D տուր", detail: "Խանութ, հյուրանոց, տուն. մեջը քայլում են՝ հեռախոսով կամ կայքում",
+            MenuCard(title: "Սիմուլյատոր", detail: "Քայլիր տնով ու նկարիր, հետո քայլիր դրա մեջ հեռախոսով կամ կայքում",
                      icon: "figure.walk.motion", colours: [Color(red: 0.72, green: 0.3, blue: 0.02), Color(red: 0.44, green: 0.14, blue: 0.04)],
                      isLarge: true) { preparingTour = true }
                 .disabled(!TourScanScreen.isSupported)
@@ -160,6 +164,11 @@ struct HomeScreen: View {
             MeasureScreen(mode: .outline, onDone: open)
         case .ruler:
             MeasureScreen(mode: .ruler) { _ in }
+        case .walk:
+            WalkScanScreen(library: store.library) { walk in
+                store.reload()
+                path = [.walk(walk.id)]
+            }
         case .tour:
             TourScanScreen(library: store.library) { tour in
                 store.reload()
@@ -183,8 +192,23 @@ struct HomeScreen: View {
             if let space = store.spaces.first(where: { $0.id == id }) {
                 SpaceScreen(space: space, dots: store.library.dots(of: id))
             }
+        case .walk(let id):
+            if let walk = store.walks.first(where: { $0.id == id }) { WalkScreen(walk: walk) }
         case .tour(let id):
             if let tour = store.tours.first(where: { $0.id == id }) { TourScreen(tour: tour) }
+        }
+    }
+
+    private var walks: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(store.walks) { walk in
+                NavigationLink(value: Place.walk(walk.id)) {
+                    card(walk.name, detail: walk.isReady ? String(format: "%.0f մ ճանապարհ", walk.length) : "Դեռ պատրաստ չէ") {
+                        TourThumbnail(url: store.library.walkPicture(walk.id))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -367,7 +391,7 @@ struct HandSheet: View {
     }
 }
 
-private struct ChoiceRow: View {
+struct ChoiceRow: View {
     let title: String
     let detail: String
     let icon: String

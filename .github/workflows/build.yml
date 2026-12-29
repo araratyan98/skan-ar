@@ -23,6 +23,8 @@ jobs:
           swiftc -parse-as-library SkanAR/Core/MeshFiles.swift SkanAR/Viewer/SceneMesh.swift \
             Tests/SceneMeshTest.swift -o "$RUNNER_TEMP/m"
           "$RUNNER_TEMP/m"
+      - name: Build the splat trainer
+        run: scripts/msplat.sh ios
       - name: Generate Xcode project
         run: |
           # Homebrew compiles XcodeGen from source on Intel, so use the official binary.
@@ -58,6 +60,8 @@ jobs:
           lipo -archs $app/SkanAR | grep -qw arm64
           test -f $app/Assets.car
           test -f $app/TourSite/viewer.js
+          test -f $app/WalkSite/walk.js
+          find $app -name 'default-ios.metallib' | grep -q .
           ls $app
       - uses: actions/upload-artifact@v4
         with:
@@ -71,6 +75,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Build the splat trainer
+        run: scripts/msplat.sh simulator
       - name: Generate Xcode project
         run: |
           curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
@@ -93,10 +99,10 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM"
           xcrun simctl install "$SIM" simbuild/Build/Products/Debug-iphonesimulator/SkanAR.app
-          for screen in home tour; do
+          for screen in home virtual walkplan walk; do
             xcrun simctl launch --terminate-running-process "$SIM" am.skanar.app -screen $screen
             sleep 15
-            if [ $screen = tour ]; then
+            if [ $screen = tour ] || [ $screen = walk ]; then
               docs="$(xcrun simctl get_app_container "$SIM" am.skanar.app data)/Documents"
               for second in $(seq 24); do grep -q arrived "$docs/tour.log" && break; sleep 5; done
               sleep 5; cat "$docs/tour.log" || true

@@ -5,3 +5,5 @@ Payload/
 SkanAR/Info.plist
 .DS_Store
 node_modules/
+Vendor/
+Tests/Walk/.build/
