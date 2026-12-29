@@ -22,6 +22,10 @@ jobs:
           swift build -c release 2>&1 | grep -E 'error|warning: unre|Compiling|Build' | tail -30
           .build/release/WalkTest "$RUNNER_TEMP/out" 3000
           rm -rf "$RUNNER_TEMP/out/data"
+          for file in "$RUNNER_TEMP"/out/view*.jpg; do
+            sips -s format jpeg -s formatOptions 70 --resampleWidth 900 "$file" --out small.jpg > /dev/null
+            echo "SHOT-BEGIN $(basename "$file")"; base64 -i small.jpg | fold -w 1000; echo; echo "SHOT-END"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

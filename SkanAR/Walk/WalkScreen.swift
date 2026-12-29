@@ -23,6 +23,44 @@ struct WalkScreen: View {
     private var isMine: Bool { maker.isRunning && maker.walk?.id == walk.id }
 
     var body: some View {
+        screen
+        .sheet(item: $shared) { ShareSheet(url: $0.url) }
+        .alert("Անուն", isPresented: $naming) {
+            TextField("Օրինակ՝ Իմ տունը", text: $name)
+            Button("Պահել", action: rename)
+            Button("Չեղարկել", role: .cancel) {}
+        }
+        .alert("Սխալ", isPresented: hasError) {
+            Button("Լավ", role: .cancel) {}
+        } message: { Text(maker.errorText ?? "") }
+        .confirmationDialog(questionText, isPresented: hasQuestion, titleVisibility: .visible, presenting: question, actions: answers)
+        .onChange(of: scenePhase, initial: true) { _, phase in maker.setActive(phase == .active) }
+    }
+
+    private var hasError: Binding<Bool> { Binding(get: { maker.errorText != nil }, set: { if !$0 { maker.errorText = nil } }) }
+    private var hasQuestion: Binding<Bool> { Binding(get: { question != nil }, set: { if !$0 { question = nil } }) }
+
+    @ViewBuilder private func answers(_ asked: Question) -> some View {
+        switch asked {
+        case .delete: Button("Ջնջել", role: .destructive) { store.delete(walk); dismiss() }
+        case .again: Button("Նորից հաշվարկել", action: startOver)
+        case .dropPictures: Button("Ջնջել նկարները", role: .destructive) { store.deletePictures(of: walk) }
+        }
+    }
+
+    private func rename() {
+        var new = walk
+        new.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !new.name.isEmpty { store.save(new) }
+    }
+
+    private func startOver() {
+        var new = walk
+        for index in new.parts.indices { new.parts[index].splats = 0 }
+        store.save(new)
+    }
+
+    private var screen: some View {
         Group {
             if walk.isReady, !isMine {
                 WalkPage(folder: store.library.walkSite(walk.id), title: walk.name).ignoresSafeArea(edges: .bottom).background(.black)
@@ -38,23 +76,6 @@ struct WalkScreen: View {
             ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .overlay { if isPacking { ProgressView("Պատրաստում եմ կայքը…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
-        .sheet(item: $shared) { ShareSheet(url: $0.url) }
-        .alert("Անուն", isPresented: $naming) {
-            TextField("Օրինակ՝ Իմ տունը", text: $name)
-            Button("Պահել") { var new = walk; new.name = name.trimmingCharacters(in: .whitespacesAndNewlines); if !new.name.isEmpty { store.save(new) } }
-            Button("Չեղարկել", role: .cancel) {}
-        }
-        .alert("Սխալ", isPresented: Binding(get: { maker.errorText != nil }, set: { if !$0 { maker.errorText = nil } })) {
-            Button("Լավ", role: .cancel) {}
-        } message: { Text(maker.errorText ?? "") }
-        .confirmationDialog(questionText, isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), titleVisibility: .visible, presenting: question) { asked in
-            switch asked {
-            case .delete: Button("Ջնջել", role: .destructive) { store.delete(walk); dismiss() }
-            case .again: Button("Նորից հաշվարկել") { var new = walk; for index in new.parts.indices { new.parts[index].splats = 0 }; store.save(new) }
-            case .dropPictures: Button("Ջնջել նկարները", role: .destructive) { store.deletePictures(of: walk) }
-            }
-        }
-        .onChange(of: scenePhase, initial: true) { _, phase in maker.setActive(phase == .active) }
     }
 
     private var questionText: String {

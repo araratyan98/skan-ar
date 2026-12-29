@@ -48,11 +48,16 @@ for index in 0..<16 {
 }
 let session = try await MsplatSession(datasetURL: data, options: SplatTrainer.options(width: walk.width, height: walk.height, plan: plan),
                                       config: SplatTrainer.config(plan, pictures: shots.count), maximumGaussianCount: plan.splats)
+// Inside, the trainer works with a home moved to the middle and made small.
+let places = shots.map(\.told.position), middle = places.reduce(SIMD3<Float>(repeating: 0), +) / Float(places.count)
+let shrink = 1 / places.map { place in let away = place - middle; return max(abs(away.x), abs(away.y), abs(away.z)) }.max()!
+let inside = try await session.cameraPose(at: 0).elements, first = (places[0] - middle) * shrink
+print("camera 0 inside at \([inside[3], inside[7], inside[11]]), expected \(first)")
 func judge(_ step: Int) async throws {
     var sum = 0.0, worst = 99.0
     for (index, view) in views.enumerated() {
         var pose: [Float] = []
-        for row in 0..<3 { pose += [view.axisX[row], view.axisY[row], view.axisZ[row], view.position[row]] }
+        for row in 0..<3 { pose += [view.axisX[row], view.axisY[row], view.axisZ[row], (view.position[row] - middle[row]) * shrink] }
         let got = try await session.renderRGBA(pose: CameraPose(elements: pose + [0, 0, 0, 1])), real = walk.picture(view)
         // The trainer may have made its pictures smaller; compare at its size.
         let scale = Float(real.width) / Float(got.width)
