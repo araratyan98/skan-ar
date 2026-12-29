@@ -63,7 +63,7 @@ final class WalkMaker: ObservableObject {
         var plan = quality.plan
         // A browser on a phone shows about two million splats smoothly, however large the home.
         plan.splats = min(plan.splats, max(1_800_000 / walk.parts.count, 150_000))
-        plan = try fitting(plan, walk)
+        plan = SplatTrainer.fitting(plan, width: walk.width, height: walk.height, free: Int64(os_proc_available_memory()))
         let began = ContinuousClock.now
         try await SplatTrainer.train(folder, to: ply, pictures: walk.parts[index].pictures, width: walk.width, height: walk.height, plan: plan, hold: { try await gate.pass() }) { report in
             Task { @MainActor [weak self] in
@@ -82,24 +82,6 @@ final class WalkMaker: ObservableObject {
         }.value
         try? FileManager.default.removeItem(at: ply)
         return done
-    }
-
-    /// Fewer splats rather than being thrown out by iOS in the middle of the work.
-    private func fitting(_ wish: SplatTrainer.Plan, _ walk: Walk) throws -> SplatTrainer.Plan {
-        var plan = wish
-        let free = Int64(os_proc_available_memory())
-        while plan.splats > 120_000 {
-            let scale = max(Float(max(walk.width, walk.height)) / Float(plan.edge), 1), quarter = Int32(max(plan.steps / 8, 1))
-            let need = try TrainingPlan(
-                inputDimensions: TrainingImageDimensions(width: walk.width, height: walk.height), inputDecodeScale: scale, iterationBudget: Int32(plan.steps),
-                stages: [TrainingResolutionStage(iterations: 1...quarter, downscaleFactor: 4), TrainingResolutionStage(iterations: quarter + 1...quarter * 2, downscaleFactor: 2),
-                         TrainingResolutionStage(iterations: quarter * 2 + 1...Int32(plan.steps), downscaleFactor: 1)],
-                targetSHDegree: 1, maximumGaussianCount: plan.splats, appearanceMode: .rgbGains).estimatedPeakMemory
-            if free == 0 || need < free * 9 / 10 { return plan }
-            plan.splats = plan.splats * 4 / 5
-            if plan.splats < 250_000 { plan.edge = min(plan.edge, 960) }
-        }
-        return plan
     }
 
     /// The camera's pictures lie on their side; the phone was held upright.

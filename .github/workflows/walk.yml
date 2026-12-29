@@ -17,7 +17,7 @@ jobs:
           scripts/msplat.sh macos
       - name: Learn and compare
         run: |
-          cp SkanAR/Core/{Walk,SpaceCloud,Panorama}.swift SkanAR/Walk/SplatTrainer.swift Tests/Tour/{TourSimulation,WalkSimulation}.swift Tests/Walk/Sources/WalkTest/
+          cp $(ls SkanAR/Core/*.swift | grep -v ScanStore) SkanAR/Walk/SplatTrainer.swift Tests/Tour/{TourSimulation,WalkSimulation}.swift Tests/Walk/Sources/WalkTest/
           cd Tests/Walk
           swift build -c release 2>&1 | grep -E 'error|warning: unre|Compiling|Build' | tail -30
           .build/release/WalkTest "$RUNNER_TEMP/out" 3000

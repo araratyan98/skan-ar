@@ -45,6 +45,28 @@ enum SplatTrainer {
         }
     }
 
+    /// Bytes that learning will need at its peak, as the trainer estimates it.
+    static func memory(_ plan: Plan, width: Int, height: Int) throws -> Int64 {
+        let steps = Int32(plan.steps), change = config(plan, pictures: 1).resolutionSchedule
+        return try TrainingPlan(
+            inputDimensions: TrainingImageDimensions(width: width, height: height), inputDecodeScale: options(width: width, height: height, plan: plan).downscaleFactor,
+            iterationBudget: steps,
+            stages: [TrainingResolutionStage(iterations: 1...change - 1, downscaleFactor: 4), TrainingResolutionStage(iterations: change...change * 2 - 1, downscaleFactor: 2),
+                     TrainingResolutionStage(iterations: change * 2...steps, downscaleFactor: 1)],
+            targetSHDegree: 1, maximumGaussianCount: plan.splats, appearanceMode: .rgbGains).estimatedPeakMemory
+    }
+
+    /// Fewer splats rather than being thrown out by the system in the middle of the work.
+    static func fitting(_ wish: Plan, width: Int, height: Int, free: Int64) -> Plan {
+        var plan = wish
+        // An estimate that cannot be made is no reason not to try.
+        while free > 0, plan.splats > 120_000, let need = try? memory(plan, width: width, height: height), need > free * 9 / 10 {
+            plan.splats = plan.splats * 4 / 5
+            if plan.splats < 250_000 { plan.edge = min(plan.edge, 960) }
+        }
+        return plan
+    }
+
     static func options(width: Int, height: Int, plan: Plan) -> DatasetOptions {
         DatasetOptions(downscaleFactor: max(Float(max(width, height)) / Float(plan.edge), 1), prefetchTrainingTargets: true)
     }

@@ -87,3 +87,30 @@ try await session.close()
 try JSONEncoder().encode(shots.map(\.told)).write(to: out.appendingPathComponent("frames.json"))
 let cloud = try SplatCloud(ply: Data(contentsOf: ply))
 print("read back \(cloud.splats.count) splats")
+
+// The way the app does it, from stored pictures to the files of the website.
+for wish in [SplatTrainer.Plan(steps: 1500, splats: 250_000, edge: 960), SplatTrainer.Plan(steps: 5000, splats: 450_000, edge: 1440)] {
+    let need = try SplatTrainer.memory(wish, width: 1920, height: 1440), tight = SplatTrainer.fitting(wish, width: 1920, height: 1440, free: need * 3 / 4)
+    print("plan of \(wish.splats) splats needs \(need / 1_000_000) MB; with less memory \(tight.splats) splats at \(tight.edge)")
+    guard tight.splats < wish.splats, SplatTrainer.fitting(wish, width: 1920, height: 1440, free: need * 2) == wish else { fatalError("plan does not adapt") }
+}
+let lib = ScanLibrary(root: out.appendingPathComponent("data/library")), id = UUID(), pictures = lib.walkData(id)
+try FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: true)
+for shot in shots {
+    try FileManager.default.copyItem(at: data.appendingPathComponent(shot.told.file), to: pictures.appendingPathComponent(shot.told.file))
+    try WalkPoints(shot.depth) { _, _ in SIMD3(repeating: 0.6) }.data.write(to: pictures.appendingPathComponent(shot.told.file + ".points"))
+}
+var made = try lib.prepareWalk(id, name: "Shop", frames: shots.map(\.told))
+for index in made.parts.indices {
+    let began = Date(), folder = lib.walkPart(index, of: id), result = folder.appendingPathComponent("trained.ply")
+    nonisolated(unsafe) var reports = 0, seen = 0
+    try await SplatTrainer.train(folder, to: result, pictures: made.parts[index].pictures, width: made.width, height: made.height, plan: .init(steps: 400, splats: 250_000, edge: 960)) { report in
+        reports += 1
+        if report.picture != nil { seen += 1 }
+    }
+    made = try lib.finishPart(index, of: made, ply: result) { try ($0 as NSData).compressed(using: .zlib) as Data }
+    let size = try Data(contentsOf: lib.walkSite(id).appendingPathComponent("splats/\(index).js")).count
+    print("part \(index + 1) of \(made.parts.count): \(made.parts[index].pictures) pictures, \(made.parts[index].splats) splats, \(size / 1_000_000) MB, \(reports) reports, \(seen) pictures, \(Int(Date().timeIntervalSince(began))) s")
+}
+guard made.isReady, lib.walks().first == made else { fatalError("walk is not ready") }
+print("app chain works")
